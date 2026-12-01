@@ -3,7 +3,7 @@ import VanmoCore
 
 enum MacPlayerEngineKind: Sendable {
     case avFoundation
-    case ksPlayer
+    case vplayer
     case unsupportedDisc
 }
 
@@ -15,8 +15,12 @@ enum MacPlayerEngineFactory {
         )
 
         if format == .discImage {
-            VanmoLogger.player.info("[MacEngineFactory] 检测到原盘/ISO，当前 macOS 公开路径不支持")
-            return .unsupportedDisc
+            if url.pathExtension.lowercased() == "iso" || !url.isFileURL {
+                VanmoLogger.player.info("[MacEngineFactory] 检测到 ISO 或远程原盘，暂不支持直接播放")
+                return .unsupportedDisc
+            }
+            VanmoLogger.player.info("[MacEngineFactory] 检测到本地 BDMV/MPLS，选择 MacVPlayerEngine")
+            return .vplayer
         }
 
 #if DEBUG
@@ -28,9 +32,9 @@ enum MacPlayerEngineFactory {
         }
 #endif
 
-        if SupportedFormat.prefersKSPlayer(for: url) {
-            VanmoLogger.player.info("[MacEngineFactory] 选择 MacKSPlayerEngine (KSPlayer/FFmpeg)")
-            return .ksPlayer
+        if SupportedFormat.prefersVPlayer(for: url) {
+            VanmoLogger.player.info("[MacEngineFactory] 选择 MacVPlayerEngine (VPlayer/LGPL FFmpeg)")
+            return .vplayer
         }
 
         VanmoLogger.player.info("[MacEngineFactory] 选择 AVPlayer (原生格式)")
@@ -46,14 +50,11 @@ enum MacPlayerPlaybackError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unsupportedDiscFormat:
-            return """
-            当前 macOS 版本暂不支持蓝光原盘/ISO 完整播放。
-            请尝试直接播放 BDMV/STREAM 内的 .m2ts 文件，或使用专用原盘播放工具。
-            """
+            return L10n.tr("当前版本暂不支持 .iso 镜像直接播放；本地未加密 BDMV 目录与 .mpls 已支持。")
         case .fileNotAccessible(let message):
             return message
         case .ffmpegLoadFailed(let message):
-            return "该格式需要 FFmpeg 解码，但当前 macOS KSPlayer 加载失败：\(message)"
+            return "该格式需要 FFmpeg 解码，但当前 macOS VPlayer 加载失败：\(message)"
         }
     }
 }

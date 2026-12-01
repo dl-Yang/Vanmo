@@ -216,7 +216,7 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    /// 用户下拉刷新触发：强制重新拉取 live 数据并刷新 SwiftData。
+    /// 首页服务器状态胶囊手动触发：强制重新拉取 live 数据并刷新 SwiftData。
     func refreshEmbyHome(connections: [SavedConnection]) async {
         guard let context = modelContext else { return }
         await refreshEmbyAndPersist(

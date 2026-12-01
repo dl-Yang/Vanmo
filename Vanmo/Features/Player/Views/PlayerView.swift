@@ -246,9 +246,12 @@ struct PlayerView: View {
                 pictureInPicture: pictureInPicture
             )
                 .ignoresSafeArea()
-        } else if let ksView = viewModel.ksPlayerVideoView {
-            KSPlayerVideoLayer(videoView: ksView, scaleMode: viewModel.config.scaleMode)
-                .id(ObjectIdentifier(ksView))
+        } else if let vpEngine = viewModel.vplayerEngine {
+            VPlayerVideoLayer(
+                player: vpEngine.player,
+                scaleMode: viewModel.config.scaleMode,
+                renderRevision: viewModel.vplayerRenderRevision
+            )
                 .ignoresSafeArea()
         }
     }
@@ -481,7 +484,7 @@ struct PlayerView: View {
                     if viewModel.avPlayer != nil {
                         pictureInPicture.toggle()
                     } else {
-                        viewModel.toggleKSPictureInPicture()
+                        viewModel.toggleVPlayerPictureInPicture()
                     }
                 } label: {
                     Group {
@@ -502,8 +505,7 @@ struct PlayerView: View {
                         tint: isPipActive ? amberGlassTint : cinemaGlassTint,
                         fallbackFill: CatDesign.Cinema.surfaceGlass,
                         stroke: isPipActive ? amberGlassStroke : cinemaGlassStroke,
-                        strokeWidth: 1,
-                        interactive: true
+                        strokeWidth: 1
                     )
                 }
                 .buttonStyle(.plain)
@@ -517,8 +519,7 @@ struct PlayerView: View {
                     tint: cinemaGlassTint,
                     fallbackFill: CatDesign.Cinema.surfaceGlass,
                     stroke: cinemaGlassStroke,
-                    strokeWidth: 1,
-                    interactive: true
+                    strokeWidth: 1
                 )
                 .accessibilityLabel(L10n.tr("投屏"))
 
@@ -541,8 +542,7 @@ struct PlayerView: View {
                         tint: isTracksActive ? amberGlassTint : cinemaGlassTint,
                         fallbackFill: isTracksActive ? CatDesign.Cinema.surfaceGlassElevated : CatDesign.Cinema.surfaceGlass,
                         stroke: isTracksActive ? amberGlassStroke : cinemaGlassStroke,
-                        strokeWidth: 1,
-                        interactive: true
+                        strokeWidth: 1
                     )
             }
             .buttonStyle(.plain)
@@ -778,8 +778,7 @@ struct PlayerView: View {
                         tint: amberGlassTint,
                         fallbackFill: CatDesign.glowAmber.opacity(0.15),
                         stroke: amberGlassStroke,
-                        strokeWidth: 1,
-                        interactive: true
+                        strokeWidth: 1
                     )
                 }
                 .buttonStyle(.plain)
@@ -801,8 +800,7 @@ struct PlayerView: View {
                         tint: isSpeedActive ? amberGlassTint : cinemaGlassTint,
                         fallbackFill: isSpeedActive ? CatDesign.Cinema.surfaceGlassElevated : CatDesign.Cinema.surfaceGlass,
                         stroke: isSpeedActive ? amberGlassStroke : cinemaGlassStroke,
-                        strokeWidth: 1,
-                        interactive: true
+                        strokeWidth: 1
                     )
             }
             .buttonStyle(.plain)
@@ -1202,43 +1200,6 @@ private struct QualityHoldFrame: View {
         case .stretch:
             Image(uiImage: image).resizable()
         }
-    }
-}
-
-// MARK: - KSPlayer Video Layer
-
-struct KSPlayerVideoLayer: UIViewRepresentable {
-    let videoView: UIView
-    let scaleMode: VideoScaleMode
-
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        container.backgroundColor = .black
-        videoView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(videoView)
-        NSLayoutConstraint.activate([
-            videoView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            videoView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            videoView.topAnchor.constraint(equalTo: container.topAnchor),
-            videoView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
-        videoView.contentMode = scaleMode.uiViewContentMode
-        return container
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        if videoView.superview !== uiView {
-            uiView.subviews.forEach { $0.removeFromSuperview() }
-            videoView.translatesAutoresizingMaskIntoConstraints = false
-            uiView.addSubview(videoView)
-            NSLayoutConstraint.activate([
-                videoView.leadingAnchor.constraint(equalTo: uiView.leadingAnchor),
-                videoView.trailingAnchor.constraint(equalTo: uiView.trailingAnchor),
-                videoView.topAnchor.constraint(equalTo: uiView.topAnchor),
-                videoView.bottomAnchor.constraint(equalTo: uiView.bottomAnchor),
-            ])
-        }
-        videoView.contentMode = scaleMode.uiViewContentMode
     }
 }
 

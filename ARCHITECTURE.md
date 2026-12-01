@@ -12,7 +12,7 @@ Vanmo is a cross-platform video player with three products:
 - `VanmoCore`: a local Swift Package shared by both applications. It owns domain models, persistence, remote connections, scanning, downloads, subtitles, metadata, and playback infrastructure.
 - Shared UI reused directly across targets is strictly listed in `project.yml` (`Vanmo/Shared/Components/MediaTitleLogoView.swift` with optional `titleColor`, and `LoadingIndicatorView.swift`).
 
-The project primarily uses Swift 5.9, SwiftUI, SwiftData, Swift Concurrency, Combine, AVFoundation, and KSPlayer. It is not a strict Clean Architecture implementation. A more accurate description is:
+The project primarily uses Swift 5.9, SwiftUI, SwiftData, Swift Concurrency, Combine, AVFoundation, and VPlayer (Apache-2.0 Swift XCFrameworks + LGPL dynamic FFmpeg). It is not a strict Clean Architecture implementation. A more accurate description is:
 
 1. iOS and macOS have separate platform UI, navigation, and playback adapters.
 2. Both applications use MVVM/Store-style `ObservableObject` types for UI state and use-case orchestration.
@@ -31,9 +31,9 @@ flowchart TB
     MACVM --> CORE
 
     IOS --> AVF[AVFoundation]
-    IOS --> KSP[KSPlayer / FFmpeg]
+    IOS --> VP[VPlayer / LGPL FFmpeg]
     MAC --> AVF
-    MAC --> KSP
+    MAC --> VP
 
     CORE --> DATA[(SwiftData)]
     CORE --> KEYCHAIN[Keychain]
@@ -51,12 +51,11 @@ Vanmo/
 │   ├── Core/                    # iOS player engines, probe bootstrap, subtitle UI
 │   ├── Features/                # Library / Browser / Player / Search / Settings / Downloads
 │   ├── Shared/                  # iOS Theme (CatDesignTokens), CatUIComponents, extensions, UIKit OAuth bridge
-│   ├── Resources/               # Info.plist, assets (incl. Black Cat SVG imagesets), Lottie resources
-│   └── Frameworks/FFmpeg/       # Ignored leftover local output; not a build input
+│   └── Resources/               # Info.plist, assets (incl. Black Cat SVG imagesets), Lottie resources
 ├── VanmoMac/                    # macOS application
 │   ├── App/                     # App entry point, routing, window coordination
-│   ├── Player/                  # macOS AVPlayer/KSPlayer, cinema HUD, 3-tab track drawer, player window
-│   ├── Metadata/                # macOS KSPlayer media-probe bridge
+│   ├── Player/                  # macOS AVPlayer/VPlayer, cinema HUD, 3-tab track drawer, player window
+│   ├── Metadata/                # macOS VPlayer media-probe & thumbnail bridge
 │   ├── UI/                      # DesignSystem (MacDesignTokens), Components (MacCatUIComponents), Library / Browser / Search / Settings / Detail
 │   ├── Shared/                  # AppKit OAuth bridge and platform extensions
 │   └── Resources/               # Info-Mac.plist, assets (incl. Black Cat SVG imagesets & 1024×1024 AppIcon), Lottie resources
@@ -102,12 +101,12 @@ Boundary rules:
 
 ### 3.2 Dependencies
 
-- Both apps depend on `VanmoCore`, Kingfisher, KSPlayer, and Lottie.
+- Both apps depend on `VanmoCore`, `VPlayerBinary` (`VPlayer` XCFramework product), Kingfisher, and Lottie.
 - The iOS target also declares direct dependencies on SWXMLHash, SMBClient, and YandexLoginSDK 3.2.0 (iOS-only, UIKit-based; macOS has no equivalent SDK).
 - `VanmoDownloadWidget` is an iOS WidgetKit extension embedded in `Vanmo`. It renders the download Live Activity only. Shared `DownloadLiveActivityAttributes` and `DownloadLiveActivityIntents` are compiled into both targets; the widget does not import `VanmoCore`. Expanded pause / resume / cancel reach `DownloadManager` through an app-registered relay. Lock-screen taps use `vanmo://downloads`.
-- `VanmoCore` itself depends on SWXMLHash and SMBClient.
-- System frameworks include SwiftUI, SwiftData, AVFoundation, Network, and Security. iOS also uses UIKit; macOS uses AppKit.
-- FFmpeg decoding is provided by the KSPlayer package. The app targets do not define `FFMPEG_ENABLED`, do not use an Objective-C bridging header, and do not build a standalone FFmpeg.
+- `VanmoCore` itself depends on SWXMLHash, SMBClient, and Citadel.
+- System frameworks include SwiftUI, SwiftData, AVFoundation, AVKit, Network, and Security. iOS also uses UIKit; macOS uses AppKit.
+- FFmpeg decoding is provided by `VPlayer` as LGPL-2.1-or-later dynamic frameworks (with statically linked BSD-2 `libdav1d`), with zero GPL dependencies (`--disable-gpl --disable-nonfree`) and no `libsmbclient`. The app targets do not define `FFMPEG_ENABLED` and do not build a standalone FFmpeg.
 
 ### 3.3 Debug and Release Differences
 
@@ -129,7 +128,7 @@ iOS, macOS, and `VanmoCore` each ship `PrivacyInfo.xcprivacy`. The files declare
 - Installs `UIKitOAuthPresentationContextProvider`.
 - Activates YandexLoginSDK and, on success, registers `YandexLoginAuthenticator` as the `.yandexDisk` entry in `OAuthCoordinator.externalAuthenticators`. `ContentView` forwards `onOpenURL` and web-browsing `NSUserActivity` to the SDK first.
 - Removes orphaned prefetch temporary files.
-- Registers the KSPlayer media-probe provider.
+- Registers the VPlayer media-probe and thumbnail providers (`MediaProbeBootstrap`).
 - Registers the iOS background scan task.
 - Registers OpenSubtitles, Shooter, and SubHD providers with `OnlineSubtitleService`.
 
@@ -243,7 +242,7 @@ Closing the window, invoking the close command, or switching to another item con
 
 - Save playback progress.
 - Stop media-server playback reporting.
-- Stop AVPlayer or KSPlayer.
+- Stop AVPlayer or VPlayer.
 - Unregister the prefetch session.
 - Notify the home and history views.
 
@@ -294,7 +293,7 @@ Scanning has two layers:
 - `ScanCoordinator` is a `@MainActor ObservableObject` responsible for task lifecycle, UI progress, pause/resume/cancel operations, and `ScanJobRecord`.
 - `MediaScanner` is an actor responsible for concurrent directory traversal, incremental comparison, batched saves, pruning missing items, NFO parsing, and collecting media-probe candidates.
 
-Scan results are sent to `MediaProbeQueue`, which fills technical metadata such as codec, dimensions, and dynamic range. `VideoThumbnailQueue` then fills missing `posterURL` values with a local JPEG under Application Support. App-target `KSPlayerVideoThumbnailExtractor` opens one `KSMEPlayer` at a time (`maxConcurrent = 1`), waits for the first decoded keyframe, and copies it with `thumbnailImageAtCurrentTime()`. JPEG covers are stored at the source frame size with quality `1.0` (`maxPixelSize = 0` means no scale). When `StreamingRequestHeaders` supplies a provider (Google Drive Bearer), the queue registers `PrefetchProxy` and extracts from the localhost URL; a failed register skips the raw HTTPS open. Baidu Netdisk is an official download link, not a seekable original stream: covers use `filemetas thumb=1` (`thumbs.url3/url2/url1/icon`) and skip KSPlayer keyframe extraction; play opens the ephemeral `dlink` with `User-Agent: pan.baidu.com` and does not Range-probe it through `PrefetchProxy`. The public open platform has no own-file M3U8 streaming method; share-link `method=streaming` is out of scope. `smb` / `ftp` / `sftp` thumbnail opens, media probes, and iOS `KSPlayerEngine` playback all share `LibavformatOpenGate` for the lifetime of that FFmpeg protocol context; concurrent `avformat_open_input` on `smb://` aborts in libsmbclient `talloc`. KSPlayer `shutdown()` returns before `avformat_close_input` finishes, and that close queues behind a read that can stall in `smbc_read`. The iOS player, thumbnail extractor, and media probe therefore find KSPlayer's private serial `MEPlayerItem.operationQueue` by reflection (`KSMEPlayer.shutdownObservingProtocolClose()`) and pass the gate, through `LibavformatProtocolClose`, a check for that queue being empty. The gate waits until the close has drained the queue (up to 120 s, because a stalled read and each teardown request can each hit libsmbclient's 20 s timeout), then a short drain, before the next open. If reflection fails, only the fixed drain applies; macOS extractors still use only the drain. Neither wait can be skipped by task cancellation. Presenting the player pauses the cover queue; dismissing it resumes. macOS playback stays on the localhost prefetch proxy and does not take this gate. Those JPEG files stay on-device in LocalStore and are not CloudKit-synced.
+Scan results are sent to `MediaProbeQueue`, which fills technical metadata such as codec, dimensions, and dynamic range via `VPlayerMediaProbeProvider` (`VPlayer.probe`). `VideoThumbnailQueue` then fills missing `posterURL` values with a local JPEG under Application Support using `VPlayerVideoThumbnailExtractor` (`VPlayer.extractThumbnail`). For `smb://`, `ftp://`, and `sftp://`, both probe and thumbnail extraction adapt `RemoteRandomAccessReader` to `VPlayerTypes.ByteSource` (`VPlayerByteSourceAdapter`) instead of `libsmbclient`; for HTTP(S) with `StreamingRequestHeaders`, `MediaProbeQueue` forwards resolved headers via `NetworkConfiguration` and `VideoThumbnailQueue` registers `PrefetchProxy` (skipping raw HTTPS opens if registration fails). Baidu Netdisk uses `filemetas thumb=1` (`thumbs.url3/url2/url1/icon`) and skips keyframe extraction; play opens the ephemeral `dlink` with `User-Agent: pan.baidu.com` and does not Range-probe it through `PrefetchProxy`. Presenting the player pauses the cover queue; dismissing it resumes. Those JPEG files stay on-device in LocalStore and are not CloudKit-synced.
 
 The Files browser on both platforms matches each listed video to a local `MediaItem` by `(sourceConnectionId, serverId == RemoteFile.path)` through `FileBrowserLibrary`. Because Box, OneDrive, and Google Drive encode a directory as an opaque `/item/{id}` path, both platform view models keep a `directoryDisplayNames` map populated from the tapped `RemoteFile.name` and from a folder bookmark's title; the iOS header and the macOS breadcrumbs resolve the current directory through that map instead of deriving a title from the path's last component. The scanner also stores the raw `RemoteFile.path` in `serverId`, so a later scan updates the same row. `FileCoverResolver` orders card artwork as library poster, server poster, library backdrop, server backdrop, then the `VideoThumbnailQueue` keyframe (never for Emby/Jellyfin), then a default glyph. Card progress prefers local `MediaItem` progress over server `UserData`. Playing from Files reuses that `MediaItem` or inserts the candidate into LocalStore so player progress persists. File-type connections persist only the `vanmo://playback` placeholder (resolved URLs can embed credentials or expire) and the player resolves it as for library playback; media-server rows keep the server stream URL as the scanner does and opt out of CloudKit progress and favorite sync. No row is inserted while a scan is active. Inserted rows appear in local library and history surfaces and count toward `ScanLibraryQueries.hasMediaItems`, so a first-connect shallow scan that never completed is not retried after a Files play. The player fills a missing `MediaItem.duration` when it saves progress.
 
@@ -354,8 +353,8 @@ Scanning persists catalog URLs in the `vanmo://playback/...` form instead of sto
 - Each item receives a token and a `PrefetchSession`.
 - `RemoteFetcher`, `RangeCache`, and temporary files handle remote Range requests and caching.
 - Response preparation remains actor-isolated, but each `NWConnection` reads and sends its body outside `PrefetchProxy` actor isolation so an abandoned long response cannot block a newer seek request. HTTP uses the established 16-chunk pipeline by default (Debug can compare 4/8/16 through `VANMO_PREFETCH_PIPELINE_DEPTH`); actor-backed SMB, FTP, and SFTP sources use one in-flight chunk. Upstream HTTP chunk reads require a matching `206 Content-Range`; an ignored Range response is rejected instead of being cached as a 256 KiB slice. Session unregister cancels in-flight reads and waits at most `PrefetchConfig.cleanupDrainTimeout` (3 s) for them and the byte-source close, then removes the temporary cache. After a timeout the source close continues in the background, so an old SMB/FTP/SFTP connection can briefly overlap the next session; a closing session rejects late cache writes.
-- Header providers come from `StreamingRequestHeaders` and inject dynamic credentials such as Google Drive bearer tokens and the Baidu Netdisk User-Agent. Play and Google/Baidu cover extraction share that helper. iOS play falls back to `KSOptions.appendHeader` only when prefetch registration fails; it does not open those sources without headers.
-- `smb://`, `ftp://`, and `sftp://` registrations use protocol-specific byte sources. KSPlayer loads the localhost proxy for FTP and SFTP on both platforms.
+- Header providers come from `StreamingRequestHeaders` and inject dynamic credentials such as Google Drive bearer tokens and the Baidu Netdisk User-Agent. Play, probe, and Google/Baidu cover extraction share that helper. When prefetch registration fails or is bypassed (official download links), `VPlayer` receives custom headers via `NetworkConfiguration(headers:)`.
+- `smb://`, `ftp://`, and `sftp://` registrations use protocol-specific byte sources (`SMBPrefetchByteSource`, `FTPPrefetchByteSource`, `SFTPPrefetchByteSource`). Both iOS and macOS play `smb://`, `ftp://`, and `sftp://` through the localhost prefetch proxy (with zero GPL `libsmbclient` dependency).
 
 ### 6.5 Downloads
 
@@ -391,7 +390,7 @@ Metadata has two complementary paths:
 - `SubtitleParser` defines the parser abstraction; SRT and WebVTT implementations are available.
 - `SubtitleManager` loads external subtitles, handles encoding, and finds the active cue.
 - `OnlineSubtitleService` aggregates providers. OpenSubtitles, Shooter, and SubHD are registered at app startup.
-- AVFoundation or KSPlayer supplies embedded subtitles. Platform code converts them into renderable SwiftUI state.
+- AVFoundation or `VPlayer` supplies subtitle data. `VPlayer` decodes embedded text/bitmap (PGS/VOBSUB) and external ASS/SSA/SRT/WebVTT tracks (with encoding auto-detection and ±60s delay) as structured `SubtitleEvent` payloads and `subtitleFonts` bytes; platform mappers (`VPlayerSubtitleMapper` / `MacVPlayerSubtitleMapper`) register embedded fonts and project text runs, bitmaps, and placement onto `SubtitleOverlayView` (iOS) and `MacSubtitleOverlayView` (macOS).
 - iOS applies the persisted `SubtitleStyle` live to plain and attributed text, including ASS/SSA text, while preserving basic font traits where possible. Attributed content with real text outranks image content; attachment-only attributed strings fall through to the bitmap renderer. Bitmap subtitles retain their pixel colors, fit proportionally to the available subtitle area, and then apply the user size scale. The in-player format action is hidden when no embedded subtitle track exists.
 
 ### 6.8 CloudKit Synchronization
@@ -426,52 +425,48 @@ Interface-language settings on both apps expose the three options and remind the
 
 ### 7.1 Engine Selection
 
-`SupportedFormat.detect(from:)` selects a playback path:
+`SupportedFormat.detect(from:)` and `SupportedFormat.prefersVPlayer(for:)` select a playback path:
 
-- Native formats use AVFoundation.
-- FFmpeg formats use KSPlayer.
-- `smb://` URLs always use KSPlayer. iOS plays the `smb://` URL directly. macOS serves the file through the localhost prefetch proxy, which range-reads the share with `SMBService` so seeks do not rely on libsmbclient.
-- `ftp://` and `sftp://` URLs always use KSPlayer through the localhost prefetch proxy on both platforms. iOS KSPlayer builds typically lack libssh, so raw `sftp://` is not loaded.
+- Native HLS playlists (`.m3u8` / `.m3u`) use AVFoundation (`AVPlayerEngine` on iOS, `AVPlayer` on macOS).
+- Non-HLS media (`mp4`/`mov`/`m4v`/`mkv`/etc.) and `smb://` / `ftp://` / `sftp://` use `VPlayer` (`VPlayerEngine` on iOS, `MacVPlayerEngine` on macOS) via the localhost `PrefetchProxy` for remote sources.
 - Disc images and disc structures:
-  - iOS currently sends candidates to a KSPlayer proof-of-concept path.
-  - macOS explicitly reports them as unsupported and recommends direct `.m2ts` playback.
+  - `.iso` disc images and remote BDMV directories explicitly report unsupported on both platforms (pure-Swift UDF reader deferred).
+  - Local unencrypted BDMV directories and `.mpls` playlists are parsed by `BDMVPlaylistParser` into `.m2ts` segments and opened via `VPlayer.open(segments:)` on both iOS and macOS.
 
 ### 7.2 iOS
 
 `PlayerEngine` unifies playback state, time, duration, buffering, subtitles, track selection, and controls:
 
 - `AVPlayerEngine` wraps AVPlayer, native media selection, system buffering state, and text subtitles.
-- `KSPlayerEngine` handles FFmpeg demuxing and decoding, software-decode fallback after hardware-decode failure, rich-text/image subtitles, chapters, and Picture in Picture adaptation. Direct `smb` / `ftp` / `sftp` loads hold `LibavformatOpenGate` from `prepareToPlay` until KSPlayer's close operation finishes plus a short drain so probe and cover extraction cannot open a second libsmbclient context.
-- Vanmo no longer retries every KSPlayer source-open failure by reopening the full session with hardware decoding disabled. KSPlayer keeps its decoder-level VideoToolbox-to-FFmpeg fallback; network, authentication, cancellation, and container-open failures remain source errors instead of silently becoming a hot software-only session.
-- iOS configures KSPlayer's process-wide audio output as `AudioRendererPlayer` before registering probe and thumbnail providers. This keeps probe, cover extraction, and playback off the `AudioEnginePlayer` format-connection path that can abort on a multichannel-to-device format mismatch.
-- The direct iOS `KSMEPlayer` adapter also configures and observes its sample-buffer Picture in Picture controller instead of relying on `KSPlayerLayer`, which Vanmo does not instantiate. Inactive/background presentation transitions keep the engine alive while PiP starts; normal active dismissal still performs the unified player and prefetch cleanup.
+- `VPlayerEngine` wraps `VPlayer` (LGPL FFmpeg + MetalVideoOutput + SampleBufferVideoOutput + AVAudioEngineOutput). `VPlayerSurfaceUIView` mounts both `pictureInPictureLayer` (`AVSampleBufferDisplayLayer`) and `videoLayer` (`CAMetalLayer`, updating `drawableSize` and `contentsScale` on layout) so Picture in Picture and Apple system Dolby Vision dynamic RPU passthrough (`.systemPassthrough`) operate on a unified surface. `PictureInPictureConfiguration` is enabled only when `AVPictureInPictureController.isPictureInPictureSupported()` is true.
+- Hardware decoding (`DecodePolicy.hardwareFirst` with automatic per-stream software fallback) and channel policy (`ChannelPolicy`: auto/stereo/surround) are configured per instance from `PlaybackPreferences` and `AudioOutputMode`.
+- Network, authentication, cancellation, and container-open failures remain typed errors rather than retrying the whole session in software mode.
 
 `PlayerViewModel` subscribes to engine Combine publishers and manages:
 
-- Catalog URL resolution and prefetch registration. A prefetch session keeps concurrent range readers. After the playhead is reported, it first fills about 15 seconds or 8 MiB before the playhead so a resume keyframe is local, and repeats that only after a seek that leaves the forward window, then fills forward until 180 seconds or 256 MiB, and drops fully written chunks farthest from the playhead. The progress-bar gray span is that contiguous cached range mapped across the file. KSPlayer buffering percentage is not drawn on the timeline. AVFoundation still publishes `loadedTimeRanges` when there is no prefetch session. Local files show the full duration as already local. Progressive Emby, Jellyfin, and Plex file URLs register the same localhost prefetch proxy as FTP and SFTP. Their HLS transcode playlists stay direct. Baidu official links still bypass the proxy.
+- Catalog URL resolution and prefetch registration. A prefetch session keeps concurrent range readers. After the playhead is reported, it first fills about 15 seconds or 8 MiB before the playhead so a resume keyframe is local, and repeats that only after a seek that leaves the forward window, then fills forward until 180 seconds or 256 MiB, and drops fully written chunks farthest from the playhead. The progress-bar gray span is that contiguous cached range mapped across the file (with `VPlayer.bufferingChanged` forward seconds as fallback when no proxy is used). AVFoundation still publishes `loadedTimeRanges` when there is no prefetch session. Local files show the full duration as already local. Progressive Emby, Jellyfin, and Plex file URLs register the same localhost prefetch proxy as SMB, FTP, and SFTP. Their HLS transcode playlists stay direct. Baidu official links still bypass the proxy.
 - Resume position, progress persistence, completion state, and CloudKit change markers.
 - Emby/Jellyfin playback reporting. While a transcode playlist plays, start, progress, and stop reports carry that playlist's server-assigned `PlaySessionId` with `PlayMethod=Transcode`, so progress keeps the server's transcode job alive and stop ends it. Transcodes that a quality change replaced, superseded, or failed to open are ended with `DELETE Videos/ActiveEncodings` on the next adopted URL or on stop.
-- External and online subtitles with preference restoration.
+- External and online subtitles with preference restoration. On `VPlayerEngine`, both embedded and external (ASS/SSA/SRT/VTT) subtitles and delay adjustments are driven by `VPlayer`.
 - Remote external-subtitle listing and download starts after playback and is generation-guarded, so it cannot delay first play or write stale tracks after an episode switch.
 - Episode lists and episode switching.
 - Live-stream retries, gesture state, playback rate, chapters, video quality, local intro-skip marks, and seek-preview requests.
-- KSPlayer seek preview uses a second muted player created on the first scrub. When playback already has a prefetch proxy, the preview player opens that same localhost token and does not register a second upstream session or unregister it on close. Local files and media-server HLS playlists stay direct. If playback's shared proxy changes, for example when a quality switch unregisters it, the preview player is dropped and reopened on the next scrub. AVPlayer playing a transcode playlist also uses the preview lane on a non-playlist original source, because `AVAssetImageGenerator` returns no HLS frames; that lane holds its own prefetch session until playback has a shared proxy again. Other AVPlayer seek preview still uses a serial `AVAssetImageGenerator`. The engine-side preview warmup is skipped when KSPlayer uses the preview lane, because preview-lane scrubbing never reads that cache. iOS KSPlayer also no longer snapshots the playing frame into that cache on its time timer. iOS SMB playback stays a direct `smb://` open.
-- iOS `KSPlayerEngine` sets the global `KSOptions.preferredFrame = false`. KSPlayer's iOS `CADisplayLink` runs on the main run loop and presents at most one frame per tick. Pinning it to the source frame rate left no headroom. On an iPhone device run, that caused idle-playback frame drops and audio-video drift. macOS KSPlayer uses a `CVDisplayLink` wrapper and is unaffected.
+- Seek preview on `VPlayerEngine` (and AVPlayer transcode playlists) uses `ScrubPreviewLane` backed by `VPlayer.ScrubPreviewSession` (hardware-first keyframe decode with software fallback) and `EmbyTrickplayInfo` when available, sharing the active `PrefetchProxy` URL without registering a duplicate upstream session. Other AVPlayer seek preview still uses a serial `AVAssetImageGenerator`.
 - Quality options (`360p`–`1080p` plus original) persist in `PlaybackPreferences`. Emby and Jellyfin lower choices call PlaybackInfo and open the returned transcoding playlist with AVPlayer. Plex lower choices open a transcoded `start.m3u8`. Original stays the direct file URL and plays through the localhost prefetch proxy. If the transcode URL fails to open, playback falls back to that direct URL. A multi-variant HLS item already on AVPlayer changes `preferredMaximumResolution` and `preferredPeakBitRate` in place. Local files and SMB/FTP/SFTP keep the original bitstream. Media-server HLS playlists bypass prefetch.
 - Skip Intro appears when the current time is inside a chapter-title, Emby/Jellyfin/Plex marker, or locally stored intro window.
-- The AirPlay route picker is always visible. Video AirPlay is enabled only on AVFoundation HTTP(S) MP4/HLS paths. KSPlayer formats show an unsupported-video-AirPlay notice.
+- The AirPlay route picker is always visible. Video AirPlay is enabled only on AVFoundation HTTP(S) MP4/HLS paths. VPlayer paths show an unsupported-video-AirPlay notice.
 
 ### 7.3 macOS
 
 macOS does not reuse the iOS `PlayerEngine` implementation:
 
 - The native path is an AVPlayer owned directly by `MacPlayerViewModel`.
-- The FFmpeg path is adapted by `MacKSPlayerEngine`.
-- `MacPlayerEngineFactory` returns an engine kind that the ViewModel uses to select the implementation.
+- The FFmpeg path is adapted by `MacVPlayerEngine` and rendered via `MacVPlayerView` (`MacVPlayerSurfaceNSView` mounting `pictureInPictureLayer` + `videoLayer` with `drawableSize` / `backingScaleFactor` sync).
+- `MacPlayerEngineFactory` returns an engine kind (`avFoundation`, `vplayer`, or `unsupportedDisc`) that the ViewModel uses to select the implementation.
 
 This supports AppKit window and keyboard-command integration, but creates two playback orchestration paths that must remain behaviorally aligned.
 
-macOS follows the same post-play, generation-guarded remote-subtitle discovery and KS source-error policy as iOS. Its KS seek bridge uses bounded one-shot completion so a missing callback cannot leak a continuation. The persistent AVPlayer time-control observer remains installed across item loads; per-item and KS subscriptions are still replaced during engine cleanup. The player window reapplies its aspect-fit frame after the autosaved frame is restored, so opening does not resize a second time. `MacPlayerControlsOverlay` renders a cinema-dark HUD (top title/spec pill + `Episodes` / `Audio / Subtitles` drawer toggles, bottom `980×92` glass control deck with `15s` skip, and right-side `300px` 3-tab floating drawer `MacPlayerTrackDrawer`; unimplemented `PiP`, `AirPlay`, `Skip Intro`, and `Prev/Next Episode` buttons remain hidden). Scrubbing shows a `164×92` preview card with leaning cat artwork and, when a prefetch URL exists, reads frames from that same URL. Loading and buffering use a center indicator that is separate from the play button. The gray track span uses the same cache mapping as iOS.
+macOS follows the same post-play, generation-guarded remote-subtitle discovery and source-error policy as iOS, and shares `VPlayer`'s full embedded/external subtitle (ASS/SRT/VTT + PGS/VOBSUB) and delay support via `MacVPlayerSubtitleMapper` and `MacSubtitleOverlayView`. `MacVPlayerEngine` uses `VPlayer` async lifecycle and `MacScrubPreviewLane` (`VPlayer.ScrubPreviewSession`) for full-format scrub preview frames. The persistent AVPlayer time-control observer remains installed across item loads; per-item and VPlayer subscriptions are still replaced during engine cleanup. The player window reapplies its aspect-fit frame after the autosaved frame is restored, so opening does not resize a second time. `MacPlayerControlsOverlay` renders a cinema-dark HUD (top title/spec pill + `Episodes` / `Audio / Subtitles` drawer toggles, bottom `980×92` glass control deck with `15s` skip, and right-side `300px` 3-tab floating drawer `MacPlayerTrackDrawer`; unimplemented `PiP`, `AirPlay`, `Skip Intro`, and `Prev/Next Episode` buttons remain hidden). Scrubbing shows a `164×92` preview card with leaning cat artwork and, when a prefetch URL exists, reads frames from that same URL. Loading and buffering use a center indicator that is separate from the play button. The gray track span uses the same cache mapping as iOS.
 
 ## 8. Key Data Flows
 
@@ -518,7 +513,7 @@ sequenceDiagram
     participant DB as SwiftData
     participant RF as RemoteFileService
     participant PF as PrefetchProxy
-    participant EN as AVPlayer / KSPlayer
+    participant EN as AVPlayer / VPlayer
     participant SV as Media Server
 
     UI->>AS: play MediaItem

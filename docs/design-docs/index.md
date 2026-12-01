@@ -11,7 +11,8 @@ This index is the discoverable map of durable Vanmo design decisions.
 
 ## Proposed
 
-No proposed design documents are currently recorded.
+- [`dependency-license-audit.md`](dependency-license-audit.md): 2026-11-20 dependency license audit; the shipped apps are a GPL-3.0 combined work (KSPlayer, FFmpegKit, GPL-configured FFmpeg, Samba `libsmbclient`); remediation path not decided
+- [`player-sdk-capability-roadmap.md`](player-sdk-capability-roadmap.md): independent player SDK as a separate project; macro capability requirements, P0/P1/P2 priorities, phased roadmap, and host integration contract for replacing the GPL playback stack; implementation not started
 
 ## Deprecated
 

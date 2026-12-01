@@ -8,9 +8,8 @@ import SMBClient
 /// 若连接配置了默认 share，根浏览直接进入该 share。
 ///
 /// 流播放：`streamURL(for:)` 返回带凭据的 `smb://user:pass@host:port/share/path`，
-/// 由 KSPlayer 内嵌的 libsmbclient 直接消费。该 URL 会被持久化到
-/// `MediaItem.fileURL`，需注意 SwiftData 数据库中会包含密码（已知 trade-off，
-/// 后续可由 PrefetchProxy 代理为本地 HTTP 来消除）。
+/// 由 `PrefetchProxy`（基于 MIT `SMBClient` 的 `SMBPrefetchByteSource`）或
+/// `RemoteRandomAccessReader` 代理读取，不依赖 GPL `libsmbclient`。
 public final class SMBService: RemoteFileService {
     public let type: ConnectionType = .smb
     public private(set) var isConnected = false

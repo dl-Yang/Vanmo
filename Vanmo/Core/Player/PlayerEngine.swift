@@ -324,7 +324,7 @@ protocol AirPlayRouting: AnyObject {
 
 enum EngineType {
     case avFoundation
-    case ksPlayer
+    case vplayer
 }
 
 extension PlayerEngine {
@@ -332,7 +332,7 @@ extension PlayerEngine {
         if self is AVPlayerEngine {
             return .avFoundation
         }
-        return .ksPlayer
+        return .vplayer
     }
 }
 

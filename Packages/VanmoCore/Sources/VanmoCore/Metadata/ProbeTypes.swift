@@ -81,6 +81,21 @@ public struct ProbeFingerprint: Sendable, Equatable {
 
 public protocol MediaProbeProviding: AnyObject, Sendable {
     func probe(url: URL, timeout: TimeInterval) async throws -> MediaProbeResult
+    func probe(
+        url: URL,
+        headerProvider: (@Sendable () async -> [String: String])?,
+        timeout: TimeInterval
+    ) async throws -> MediaProbeResult
+}
+
+public extension MediaProbeProviding {
+    func probe(
+        url: URL,
+        headerProvider: (@Sendable () async -> [String: String])?,
+        timeout: TimeInterval
+    ) async throws -> MediaProbeResult {
+        try await probe(url: url, timeout: timeout)
+    }
 }
 
 public enum MediaProbeApplicator {

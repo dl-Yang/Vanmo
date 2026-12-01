@@ -125,7 +125,7 @@ public final class WebDAVService: RemoteFileService {
         let url = appending(path: normalizedPath(file.path), to: base)
         guard !url.absoluteString.isEmpty else { throw NetworkError.invalidURL }
 
-        // 与 SMB 一致：把凭据嵌入 URL 让 KSPlayer/ffmpeg 直接消费 (Basic Auth)。
+        // 与 SMB 一致：把凭据嵌入 URL，由 PrefetchProxy / RemoteFetcher 转换为 Basic Auth 头。
         // 已知 trade-off：密码会落到 MediaItem.fileURL，后续可由 PrefetchProxy 消除。
         if let user = config.username, !user.isEmpty,
            var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {

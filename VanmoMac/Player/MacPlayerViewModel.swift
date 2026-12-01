@@ -4,6 +4,7 @@ import Combine
 import Foundation
 import SwiftData
 import VanmoCore
+import VPlayer
 
 @MainActor
 final class MacPlayerViewModel: ObservableObject {
@@ -18,7 +19,8 @@ final class MacPlayerViewModel: ObservableObject {
     @Published private(set) var playbackState: PlaybackState = .idle
     @Published private(set) var audioTracks: [AudioTrackInfo] = []
     @Published private(set) var subtitleTracks: [SubtitleTrackInfo] = []
-    @Published private(set) var currentSubtitleText: String?
+    @Published private(set) var currentSubtitleContent: MacSubtitleContent?
+    @Published private(set) var vplayerRenderRevision: UInt64 = 0
     @Published private(set) var episodeGroups: [MacPlayerEpisodeSeason] = []
     @Published private(set) var currentEpisodeID: String?
     @Published var config = PlayerConfig()
@@ -42,14 +44,16 @@ final class MacPlayerViewModel: ObservableObject {
     private var timeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
     private var itemCancellables = Set<AnyCancellable>()
-    private var ksCancellables = Set<AnyCancellable>()
+    private var vpCancellables = Set<AnyCancellable>()
     private var prefetchRegistration: PrefetchRegistration?
     private var showsFullLocalCache = false
     private var lastPrefetchNoteTime: TimeInterval = -.infinity
     /// 引擎 seek 到续播点之前会先报 0。此期间向前填充用这个时间。
     private var pendingPrefetchStart: TimeInterval?
     private var scrubPreviewTask: Task<Void, Never>?
+    private let scrubPreviewLane = MacScrubPreviewLane()
     private var playbackLoadURL: URL?
+    private var playbackLoadHeaders: [String: String] = [:]
     private var didCleanup = false
     private var didSaveProgress = false
     private var playbackSession: EmbyPlaybackSession?
@@ -61,10 +65,12 @@ final class MacPlayerViewModel: ObservableObject {
     private var externalSubtitleCueTask: Task<Void, Never>?
     private var mediaGeneration: UInt64 = 0
     private var seekRequestGeneration: UInt64 = 0
-    private var ksEngine: MacKSPlayerEngine?
+    private var vplayerEngine: MacVPlayerEngine?
     private var activeExternalSubtitleID: Int?
+    private var activeEngineExternalSubtitleID: Int?
     private var externalSubtitleTracks: [SubtitleTrackInfo] = []
     private var embeddedSubtitleActive = false
+    private var hasDiscSegments = false
     private weak var connectionsViewModel: MacConnectionsViewModel?
 
 #if DEBUG
@@ -78,8 +84,8 @@ final class MacPlayerViewModel: ObservableObject {
 
     private static let externalSubtitleIDOffset = 10_000
 
-    var usesKSPlayer: Bool { activeEngineKind == .ksPlayer }
-    var ksVideoView: NSView? { ksEngine?.videoView }
+    var usesVPlayer: Bool { activeEngineKind == .vplayer }
+    var vplayerInstance: VPlayer? { usesVPlayer ? vplayerEngine?.player : nil }
 
     var canSelectEpisode: Bool {
         !episodeGroups.isEmpty
@@ -100,7 +106,7 @@ final class MacPlayerViewModel: ObservableObject {
         legibleHandler.onSubtitle = { [weak self] text in
             Task { @MainActor in
                 guard let self, self.embeddedSubtitleActive, self.activeExternalSubtitleID == nil else { return }
-                self.currentSubtitleText = text
+                self.currentSubtitleContent = text.map { MacSubtitleContent(text: $0) }
             }
         }
         setupPlaybackObservers()
@@ -121,7 +127,7 @@ final class MacPlayerViewModel: ObservableObject {
         } catch {
             guard !didCleanup else { return }
             VanmoLogger.player.error("[MacPlayerVM] load failed: \(error.localizedDescription)")
-            if activeEngineKind == .ksPlayer {
+            if activeEngineKind == .vplayer {
                 alertMessage = MacPlayerPlaybackError.ffmpegLoadFailed(error.localizedDescription).localizedDescription
             }
             playbackState = .error(error.localizedDescription)
@@ -133,7 +139,7 @@ final class MacPlayerViewModel: ObservableObject {
         didCleanup = true
 #if DEBUG
         let hasPrefetch = prefetchRegistration != nil
-        VanmoLogger.player.info("[Debug][PlaybackPerf] event=cleanup platform=macos engine=\(self.usesKSPlayer ? "ks" : "av", privacy: .public) prefetch=\(hasPrefetch, privacy: .public)")
+        VanmoLogger.player.info("[Debug][PlaybackPerf] event=cleanup platform=macos engine=\(self.usesVPlayer ? "vplayer" : "av", privacy: .public) prefetch=\(hasPrefetch, privacy: .public)")
 #endif
         subtitleDiscoveryTask?.cancel()
         subtitleDiscoveryTask = nil
@@ -144,6 +150,7 @@ final class MacPlayerViewModel: ObservableObject {
 
         scrubPreviewTask?.cancel()
         scrubPreviewTask = nil
+        scrubPreviewLane.close()
         saveProgress()
         let stopPosition = currentTime
         let session = playbackSession
@@ -167,7 +174,7 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     /// 兜底：若播放窗口以任何方式被销毁而 `cleanup()` 未被调用，
-    /// 释放时立即停止 AVPlayer；KSPlayer 引擎由其自身 `deinit` 调用 `shutdown()`。
+    /// 释放时立即停止 AVPlayer；VPlayer 引擎由其自身 `deinit` 兜底释放。
     deinit {
         if !didCleanup {
             player.pause()
@@ -185,8 +192,8 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     func togglePlayPause() {
-        if usesKSPlayer {
-            toggleKSPlayPause()
+        if usesVPlayer {
+            toggleVPlayerPlayPause()
             return
         }
 
@@ -237,11 +244,11 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func replayFromBeginning() {
-        if usesKSPlayer {
+        if usesVPlayer {
             Task {
-                await ksEngine?.seek(to: .zero)
-                ksEngine?.playbackRate = config.playbackRate
-                ksEngine?.play()
+                await vplayerEngine?.seek(to: .zero)
+                vplayerEngine?.playbackRate = config.playbackRate
+                vplayerEngine?.play()
                 currentTime = 0
                 playbackState = .playing
                 isPlaying = true
@@ -305,8 +312,8 @@ final class MacPlayerViewModel: ObservableObject {
 
     func setVolume(_ value: Double) {
         volume = min(max(value, 0), 1)
-        if usesKSPlayer {
-            ksEngine?.setVolume(Float(volume))
+        if usesVPlayer {
+            vplayerEngine?.setVolume(Float(volume))
         } else {
             player.volume = Float(volume)
         }
@@ -315,10 +322,10 @@ final class MacPlayerViewModel: ObservableObject {
     func setRate(_ rate: Float) {
         let clamped = PlayerConfig.clampedRate(rate)
         config.playbackRate = clamped
-        if usesKSPlayer {
-            ksEngine?.playbackRate = clamped
+        if usesVPlayer {
+            vplayerEngine?.playbackRate = clamped
             if playbackState == .playing {
-                ksEngine?.play()
+                vplayerEngine?.play()
             }
         } else if playbackState == .playing {
             player.rate = clamped
@@ -333,8 +340,8 @@ final class MacPlayerViewModel: ObservableObject {
 
     func setScaleMode(_ mode: VideoScaleMode) {
         config.scaleMode = mode
-        if usesKSPlayer {
-            ksEngine?.setScaleMode(mode)
+        if usesVPlayer {
+            vplayerEngine?.setScaleMode(mode)
         }
     }
 
@@ -349,6 +356,9 @@ final class MacPlayerViewModel: ObservableObject {
         let time = currentTime
         Task {
             await externalSubtitleManager.setDelay(clamped)
+            if usesVPlayer {
+                vplayerEngine?.setSubtitleDelay(clamped)
+            }
             updateExternalSubtitle(at: time)
         }
     }
@@ -450,7 +460,7 @@ final class MacPlayerViewModel: ObservableObject {
             playbackState = .error(error.localizedDescription)
         } catch {
             VanmoLogger.player.error("[MacPlayerVM] episode switch failed: \(error.localizedDescription)")
-            if activeEngineKind == .ksPlayer {
+            if activeEngineKind == .vplayer {
                 alertMessage = MacPlayerPlaybackError.ffmpegLoadFailed(error.localizedDescription).localizedDescription
             }
             playbackState = .error(error.localizedDescription)
@@ -487,8 +497,8 @@ final class MacPlayerViewModel: ObservableObject {
         switch engineKind {
         case .unsupportedDisc:
             throw MacPlayerPlaybackError.unsupportedDiscFormat
-        case .ksPlayer:
-            try await loadWithKSPlayer(originalURL: originalURL, generation: generation)
+        case .vplayer:
+            try await loadWithVPlayer(originalURL: originalURL, generation: generation)
         case .avFoundation:
             try await loadWithAVPlayer(originalURL: originalURL, generation: generation)
         }
@@ -599,16 +609,18 @@ final class MacPlayerViewModel: ObservableObject {
         )
     }
 
-    private func loadWithKSPlayer(originalURL: URL, generation: UInt64) async throws {
-        activeEngineKind = .ksPlayer
+    private func loadWithVPlayer(originalURL: URL, generation: UInt64) async throws {
+        activeEngineKind = .vplayer
 
+        let discSegments = try await resolveLocalBDMVSegmentsIfNeeded(for: originalURL)
+        hasDiscSegments = !discSegments.isEmpty
         let loadURL: URL
         let headerProvider = cloudDriveStreamingHeaderProvider()
         var usesPrefetch = false
 
-        if originalURL.isFileURL || Self.shouldBypassPrefetch(for: originalURL) {
-            loadURL = originalURL
-            if originalURL.isFileURL {
+        if !discSegments.isEmpty || originalURL.isFileURL || Self.shouldBypassPrefetch(for: originalURL) {
+            loadURL = discSegments.first?.url ?? originalURL
+            if !discSegments.isEmpty || originalURL.isFileURL {
                 showsFullLocalCache = true
                 cacheStart = 0
                 cacheEnd = 1
@@ -623,7 +635,7 @@ final class MacPlayerViewModel: ObservableObject {
             try await requireOfficialDownloadHeaders(headerProvider)
             guard generation == mediaGeneration else { return }
             loadURL = originalURL
-            VanmoLogger.player.info("[MacPlayerVM] KS official download link, skip prefetch")
+            VanmoLogger.player.info("[MacPlayerVM] VPlayer official download link, skip prefetch")
         } else if let registration = await PrefetchProxy.shared.register(
             originalURL: originalURL,
             headerProvider: headerProvider
@@ -637,13 +649,13 @@ final class MacPlayerViewModel: ObservableObject {
             prefetchRegistration = registration
             playbackLoadURL = registration.url
             usesPrefetch = true
-            VanmoLogger.player.info("[MacPlayerVM] KS using prefetch proxy for remote URL")
+            VanmoLogger.player.info("[MacPlayerVM] VPlayer using prefetch proxy for remote URL")
 #if DEBUG
             Self.logMediaServerPrefetchRegistration(originalURL)
 #endif
         } else {
             loadURL = originalURL
-            VanmoLogger.player.info("[MacPlayerVM] KS prefetch unavailable, loading remote URL directly")
+            VanmoLogger.player.info("[MacPlayerVM] VPlayer prefetch unavailable, loading remote URL directly")
         }
 
         playbackLoadURL = loadURL
@@ -655,14 +667,15 @@ final class MacPlayerViewModel: ObservableObject {
         } else {
             headers = await headerProvider?() ?? [:]
         }
+        playbackLoadHeaders = headers
         try throwIfInactive()
         guard generation == mediaGeneration else { return }
 
-        let engine = MacKSPlayerEngine()
-        ksEngine = engine
+        let engine = MacVPlayerEngine()
+        vplayerEngine = engine
         let seekPosition = resolvedStartPosition()
         pendingPrefetchStart = seekPosition > 1 ? seekPosition : nil
-        setupKSEngineObservers(for: engine)
+        setupVPlayerObservers(for: engine)
         engine.setVolume(Float(volume))
         engine.setScaleMode(config.scaleMode)
 
@@ -670,7 +683,16 @@ final class MacPlayerViewModel: ObservableObject {
         let startTime = seekPosition > 0 ? CMTime(seconds: seekPosition, preferredTimescale: 600) : nil
 
         do {
-            try await engine.load(url: loadURL, headers: headers, startPosition: startTime)
+            if !discSegments.isEmpty {
+                try await engine.load(segments: discSegments, startPosition: startTime)
+            } else {
+                try await engine.load(
+                    url: loadURL,
+                    headers: headers,
+                    startPosition: startTime,
+                    isLiveStream: item.isLiveStream
+                )
+            }
         } catch {
             guard generation == mediaGeneration else { return }
             if error is CancellationError { throw error }
@@ -707,6 +729,39 @@ final class MacPlayerViewModel: ObservableObject {
             embeddedTracks: embeddedTracks,
             generation: generation
         )
+    }
+
+    private func resolveLocalBDMVSegmentsIfNeeded(for url: URL) async throws -> [MacVPlayerSegmentInput] {
+        guard MediaFormatProbe.isDiscImage(url) else { return [] }
+        guard url.isFileURL, url.pathExtension.lowercased() != "iso" else {
+            throw MacPlayerPlaybackError.unsupportedDiscFormat
+        }
+        if url.pathExtension.lowercased() == "m2ts" {
+            return []
+        }
+        let parser = BDMVPlaylistParser()
+        let structure = try await parser.parseStructure(at: url)
+        guard let playlist = structure.mainPlaylist, !playlist.segments.isEmpty else {
+            throw MacPlayerPlaybackError.fileNotAccessible("原盘解析失败：未找到可播放的原盘片段")
+        }
+        let standardized = url.standardizedFileURL
+        let components = standardized.pathComponents
+        let bdmvRoot: URL?
+        if let index = components.lastIndex(where: { $0.uppercased() == "BDMV" }) {
+            bdmvRoot = URL(fileURLWithPath: NSString.path(withComponents: Array(components[0...index])), isDirectory: true)
+        } else {
+            bdmvRoot = standardized.lastPathComponent.uppercased() == "BDMV" ? standardized : nil
+        }
+        guard let root = bdmvRoot else {
+            throw MacPlayerPlaybackError.fileNotAccessible("原盘解析失败：无法定位 BDMV 根目录")
+        }
+        let bdmvParent = root.deletingLastPathComponent()
+        return playlist.segments.map { segment in
+            MacVPlayerSegmentInput(
+                url: bdmvParent.appendingPathComponent(segment.relativePath),
+                duration: segment.duration > 0 ? segment.duration : nil
+            )
+        }
     }
 
     private func scheduleExternalSubtitleDiscovery(
@@ -748,16 +803,17 @@ final class MacPlayerViewModel: ObservableObject {
         player.replaceCurrentItem(with: nil)
         legibleOutput = nil
         itemCancellables.removeAll()
-        ksCancellables.removeAll()
-        ksEngine?.stop()
-        ksEngine = nil
+        vpCancellables.removeAll()
+        scrubPreviewLane.close()
+        vplayerEngine?.stop()
+        vplayerEngine = nil
     }
 
-    private func toggleKSPlayPause() {
-        guard let ksEngine else { return }
+    private func toggleVPlayerPlayPause() {
+        guard let vplayerEngine else { return }
         switch playbackState {
         case .playing:
-            ksEngine.pause()
+            vplayerEngine.pause()
             playbackState = .paused
             isPlaying = false
             Task {
@@ -771,8 +827,8 @@ final class MacPlayerViewModel: ObservableObject {
             if isAtEnd {
                 replayFromBeginning()
             } else {
-                ksEngine.playbackRate = config.playbackRate
-                ksEngine.play()
+                vplayerEngine.playbackRate = config.playbackRate
+                vplayerEngine.play()
                 playbackState = .playing
                 isPlaying = true
                 Task {
@@ -790,8 +846,8 @@ final class MacPlayerViewModel: ObservableObject {
         }
     }
 
-    private func setupKSEngineObservers(for engine: MacKSPlayerEngine) {
-        ksCancellables.removeAll()
+    private func setupVPlayerObservers(for engine: MacVPlayerEngine) {
+        vpCancellables.removeAll()
 
         engine.statePublisher
             .receive(on: RunLoop.main)
@@ -812,7 +868,7 @@ final class MacPlayerViewModel: ObservableObject {
                     handlePlaybackEnded()
                 }
             }
-            .store(in: &ksCancellables)
+            .store(in: &vpCancellables)
 
         engine.currentTimePublisher
             .receive(on: RunLoop.main)
@@ -822,7 +878,7 @@ final class MacPlayerViewModel: ObservableObject {
                 reportPlaybackTimeUpdate(at: time.seconds)
                 notePrefetchPlayheadIfNeeded(time: time.seconds)
             }
-            .store(in: &ksCancellables)
+            .store(in: &vpCancellables)
 
         engine.durationPublisher
             .receive(on: RunLoop.main)
@@ -831,15 +887,29 @@ final class MacPlayerViewModel: ObservableObject {
                 duration = time.seconds
                 notePrefetchPlayheadIfNeeded(time: currentTime, force: true)
             }
-            .store(in: &ksCancellables)
+            .store(in: &vpCancellables)
 
-        engine.subtitleTextPublisher
+        engine.bufferProgressPublisher
             .receive(on: RunLoop.main)
-            .sink { [weak self] text in
-                guard let self, embeddedSubtitleActive, activeExternalSubtitleID == nil else { return }
-                currentSubtitleText = text
+            .sink { [weak self] progress in
+                guard let self, self.prefetchRegistration == nil, !self.showsFullLocalCache else { return }
+                let start = self.duration > 0 ? min(max(self.currentTime / self.duration, 0), 1) : 0
+                self.cacheStart = start
+                self.cacheEnd = max(start, min(1, progress))
             }
-            .store(in: &ksCancellables)
+            .store(in: &vpCancellables)
+
+        engine.subtitleContentPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] content in
+                guard let self, embeddedSubtitleActive, activeExternalSubtitleID == nil else { return }
+                currentSubtitleContent = content
+            }
+            .store(in: &vpCancellables)
+
+        engine.renderRevisionPublisher
+            .receive(on: RunLoop.main)
+            .assign(to: &$vplayerRenderRevision)
     }
 
     private func notePrefetchPlayheadIfNeeded(time: TimeInterval, force: Bool = false) {
@@ -874,6 +944,14 @@ final class MacPlayerViewModel: ObservableObject {
     private func requestScrubPreview(at time: TimeInterval) {
         scrubPreviewTask?.cancel()
         guard let url = playbackLoadURL else { return }
+        if usesVPlayer {
+            guard !hasDiscSegments else { return }
+            scrubPreviewLane.onFrame = { [weak self] image in
+                self?.scrubPreviewImage = image
+            }
+            scrubPreviewLane.request(at: time, url: url, headers: playbackLoadHeaders)
+            return
+        }
         scrubPreviewTask = Task { [weak self] in
             let image = await Self.previewImage(at: time, url: url)
             guard !Task.isCancelled else { return }
@@ -904,11 +982,14 @@ final class MacPlayerViewModel: ObservableObject {
         scrubPreviewTime = nil
         scrubPreviewImage = nil
         playbackLoadURL = nil
+        playbackLoadHeaders = [:]
         audioTracks = []
         subtitleTracks = []
-        currentSubtitleText = nil
+        currentSubtitleContent = nil
         activeExternalSubtitleID = nil
+        activeEngineExternalSubtitleID = nil
         embeddedSubtitleActive = false
+        hasDiscSegments = false
         externalSubtitleTracks = []
         onlineSubtitleResults = []
         onlineSubtitleStatusMessage = nil
@@ -1116,10 +1197,10 @@ final class MacPlayerViewModel: ObservableObject {
         seekRequestGeneration &+= 1
         let seekGeneration = seekRequestGeneration
         let itemGeneration = mediaGeneration
-        if usesKSPlayer {
+        if usesVPlayer {
             Task { [weak self] in
                 guard let self else { return }
-                await ksEngine?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
+                await vplayerEngine?.seek(to: CMTime(seconds: clamped, preferredTimescale: 600))
                 guard seekRequestGeneration == seekGeneration,
                       mediaGeneration == itemGeneration else { return }
                 currentTime = clamped
@@ -1182,8 +1263,8 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func applyAudioTrackSelection(_ index: Int) async {
-        if usesKSPlayer {
-            await ksEngine?.selectAudioTrack(index: index)
+        if usesVPlayer {
+            await vplayerEngine?.selectAudioTrack(index: index)
             return
         }
         guard let playerItem = player.currentItem,
@@ -1199,14 +1280,16 @@ final class MacPlayerViewModel: ObservableObject {
     ) async -> Bool {
         guard isCurrentMediaGeneration(generation) else { return false }
         embeddedSubtitleActive = false
-        currentSubtitleText = nil
+        currentSubtitleContent = nil
 
         guard let index else {
             activeExternalSubtitleID = nil
+            activeEngineExternalSubtitleID = nil
             await externalSubtitleManager.clear()
             guard isCurrentMediaGeneration(generation) else { return false }
-            if usesKSPlayer {
-                await ksEngine?.selectSubtitleTrack(index: nil)
+            if usesVPlayer {
+                vplayerEngine?.clearExternalSubtitle()
+                await vplayerEngine?.selectSubtitleTrack(index: nil)
             } else {
                 await selectEmbeddedSubtitleTrack(nil)
             }
@@ -1216,9 +1299,25 @@ final class MacPlayerViewModel: ObservableObject {
         guard let track = subtitleTracks.first(where: { $0.id == index }) else { return false }
 
         if let fileURL = track.fileURL, !track.isEmbedded {
-            if usesKSPlayer {
-                alertMessage = "Mac KSPlayer 路径暂不支持外挂字幕，请选择内嵌字幕"
-                return false
+            if usesVPlayer, let vplayerEngine {
+                await vplayerEngine.selectSubtitleTrack(index: nil)
+                await externalSubtitleManager.clear()
+                guard isCurrentMediaGeneration(generation) else { return false }
+                activeExternalSubtitleID = nil
+                activeEngineExternalSubtitleID = track.id
+                embeddedSubtitleActive = true
+                do {
+                    try await vplayerEngine.selectExternalSubtitle(url: fileURL, delay: config.subtitleDelay)
+                    guard isCurrentMediaGeneration(generation) else { return false }
+                    return true
+                } catch {
+                    guard isCurrentMediaGeneration(generation) else { return false }
+                    embeddedSubtitleActive = false
+                    activeExternalSubtitleID = nil
+                    activeEngineExternalSubtitleID = nil
+                    alertMessage = error.localizedDescription
+                    return false
+                }
             }
             await selectEmbeddedSubtitleTrack(nil)
             guard isCurrentMediaGeneration(generation) else { return false }
@@ -1230,6 +1329,7 @@ final class MacPlayerViewModel: ObservableObject {
                     await externalSubtitleManager.setDelay(config.subtitleDelay)
                     guard isCurrentMediaGeneration(generation) else { return false }
                     activeExternalSubtitleID = track.id
+                    activeEngineExternalSubtitleID = nil
                     updateExternalSubtitle(at: currentTime)
                     return true
                 } catch {
@@ -1248,13 +1348,14 @@ final class MacPlayerViewModel: ObservableObject {
         }
 
         activeExternalSubtitleID = nil
+        activeEngineExternalSubtitleID = nil
         await externalSubtitleManager.clear()
         guard isCurrentMediaGeneration(generation) else { return false }
-        if usesKSPlayer {
+        if usesVPlayer {
+            vplayerEngine?.clearExternalSubtitle()
             embeddedSubtitleActive = true
-            await ksEngine?.selectSubtitleTrack(index: index)
+            await vplayerEngine?.selectSubtitleTrack(index: index)
             guard isCurrentMediaGeneration(generation) else { return false }
-            currentSubtitleText = nil
             return true
         }
         await selectEmbeddedSubtitleTrack(index)
@@ -1287,8 +1388,9 @@ final class MacPlayerViewModel: ObservableObject {
             guard !Task.isCancelled,
                   mediaGeneration == generation,
                   activeExternalSubtitleID == subtitleID else { return }
-            if currentSubtitleText != cue?.text {
-                currentSubtitleText = cue?.text
+            let content = cue.map { MacSubtitleContent(text: $0.text) }
+            if content != currentSubtitleContent {
+                currentSubtitleContent = content
             }
         }
     }

@@ -2,12 +2,14 @@ import Foundation
 import SwiftData
 
 public typealias ProbeURLResolver = @Sendable (MediaItem) async throws -> URL
+public typealias ProbeHeaderResolver = @Sendable (UUID) async -> (@Sendable () async -> [String: String])?
 
 public actor MediaProbeQueue {
     public static let shared = MediaProbeQueue()
 
     private var provider: (any MediaProbeProviding)?
     private var urlResolver: ProbeURLResolver?
+    private var headerResolver: ProbeHeaderResolver?
     private var inflight: Set<UUID> = []
     private var isPaused = false
     private let maxConcurrentProbes = 2
@@ -18,6 +20,10 @@ public actor MediaProbeQueue {
 
     public func setURLResolver(_ resolver: ProbeURLResolver?) {
         self.urlResolver = resolver
+    }
+
+    public func setHeaderResolver(_ resolver: ProbeHeaderResolver?) {
+        self.headerResolver = resolver
     }
 
     public func pause() {
@@ -73,7 +79,18 @@ public actor MediaProbeQueue {
                 playbackURL = item.fileURL
             }
 
-            let result = try await provider.probe(url: playbackURL, timeout: 12)
+            let headerProvider: (@Sendable () async -> [String: String])?
+            if let connectionId = item.sourceConnectionId, let headerResolver {
+                headerProvider = await headerResolver(connectionId)
+            } else {
+                headerProvider = nil
+            }
+
+            let result = try await provider.probe(
+                url: playbackURL,
+                headerProvider: headerProvider,
+                timeout: 12
+            )
             await Self.apply(result, to: item, fingerprint: fingerprint, context: context)
         } catch {
             await Self.apply(

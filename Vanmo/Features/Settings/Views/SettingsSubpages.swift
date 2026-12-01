@@ -159,7 +159,7 @@ struct PlaybackSettingsView: View {
             }
             .catGlassCard(cornerRadius: 20)
 
-            Text(L10n.tr("硬件解码优先仅影响 KSPlayer 播放路径，并在下一次加载视频时生效；如果硬解初始化失败，播放器会自动尝试软解。"))
+            Text(L10n.tr("硬件解码优先仅影响非原生 HLS 播放路径，并在下一次加载视频时生效；如果硬解初始化失败，播放器会自动尝试软解。"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(CatDesign.textMuted)
                 .lineSpacing(3)

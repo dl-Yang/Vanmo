@@ -5,7 +5,7 @@ public enum StreamingRequestHeaders {
     public static func provider(
         for type: ConnectionType,
         connectionId: UUID
-    ) -> (() async -> [String: String])? {
+    ) -> (@Sendable () async -> [String: String])? {
         guard type.requiresStreamingHeaderProvider else { return nil }
         switch type {
         case .googleDrive:

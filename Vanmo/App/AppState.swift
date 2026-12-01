@@ -20,8 +20,20 @@ final class AppState: ObservableObject {
     /// 下载列表点选任务后待打开的媒体详情请求。由下载页消费并 present。
     @Published private(set) var pendingDownloadDetailRequest: DownloadRequest?
 
+    /// 首页搜索入口请求搜索框聚焦。Search tab 首次切换时才创建 `SearchView`，所以用标志位而非一次性事件。
+    @Published private(set) var pendingSearchFocus = false
+
     func notifyFavoriteDidChange() {
         favoriteChangeCount += 1
+    }
+
+    func focusSearch() {
+        pendingSearchFocus = true
+        selectedTab = .search
+    }
+
+    func consumeSearchFocusRequest() {
+        pendingSearchFocus = false
     }
 
     func openDownloads() {

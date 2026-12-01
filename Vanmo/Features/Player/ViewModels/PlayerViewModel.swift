@@ -21,6 +21,7 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var episodeGroups: [PlayerEpisodeSeason] = []
     @Published private(set) var currentEpisodeID: String?
     @Published private(set) var isPictureInPictureActive = false
+    @Published private(set) var vplayerRenderRevision: UInt64 = 0
 
     @Published var config = PlayerConfig()
     @Published var subtitleStyle = SubtitleStyle() {
@@ -81,9 +82,10 @@ final class PlayerViewModel: ObservableObject {
     private var mediaGeneration: UInt64 = 0
     private var seekRequestGeneration: UInt64 = 0
     private var activeExternalSubtitleID: Int?
-    private var activeRichSubtitleID: Int?
+    private var activeEngineExternalSubtitleID: Int?
     private var externalSubtitleTracks: [SubtitleTrackInfo] = []
     private var discChapters: [Chapter] = []
+    private var discSegments: [VPlayerSegmentInput] = []
     private var seekBaseTime: TimeInterval?
     private var seekPreviewTask: Task<Void, Never>?
     private var seekPreviewRequestedTime: TimeInterval?
@@ -103,12 +105,12 @@ final class PlayerViewModel: ObservableObject {
     private var qualityHoldOpenedAt: CFAbsoluteTime?
     /// 被取代的 reload 不会自己收尾；记下它已对引擎做了什么，由最新请求失败时恢复。
     private var qualityReloadEngineEffect: QualityReloadEngineEffect = .none
-    /// Audio-only media, an undecodable video track, or a flushed KSPlayer view never reports a frame.
+    /// Audio-only media, an undecodable video track, or a flushed video view never reports a frame.
     private static let qualityHoldTimeout: CFAbsoluteTime = 3
     private var qualitySwitchTask: Task<Void, Never>?
     private var previewLaneURL: URL?
     private var previewLaneHeaders: [String: String] = [:]
-    private var previewLaneHeaderProvider: (() async -> [String: String])?
+    private var previewLaneHeaderProvider: (@Sendable () async -> [String: String])?
     private var introMarkerTask: Task<Void, Never>?
     private var playbackSession: EmbyPlaybackSession?
     private var didReportWatchedToServer = false
@@ -196,7 +198,7 @@ final class PlayerViewModel: ObservableObject {
         self.subtitleStyle = SubtitleStylePreferences.load()
         VanmoLogger.player.info("[PlayerVM] init, file: \(item.fileURL.lastPathComponent), URL: \(item.fileURL.safePlaybackLogDescription)")
         self.engine = PlayerEngineFactory.engine(for: item.fileURL)
-        VanmoLogger.player.info("[PlayerVM] engine type: \(self.engine.engineType == .avFoundation ? "AVFoundation" : "KSPlayer")")
+        VanmoLogger.player.info("[PlayerVM] engine type: \(self.engine.engineType == .avFoundation ? "AVFoundation" : "VPlayer")")
         setupBindings()
     }
 
@@ -206,23 +208,21 @@ final class PlayerViewModel: ObservableObject {
         (engine as? AVPlayerEngine)?.avPlayer
     }
 
-    #if os(iOS)
-    var ksPlayerVideoView: UIView? {
-        (engine as? KSPlayerEngine)?.videoView
+    var vplayerEngine: VPlayerEngine? {
+        engine as? VPlayerEngine
     }
-    #endif
 
     var canShowPictureInPictureButton: Bool {
-        avPlayer != nil || engine is KSPlayerEngine
+        avPlayer != nil || engine is VPlayerEngine
     }
 
     var isPictureInPicturePossible: Bool {
         if avPlayer != nil { return true }
-        return (engine as? KSPlayerEngine)?.isPictureInPicturePossible == true
+        return (engine as? VPlayerEngine)?.isPictureInPicturePossible == true
     }
 
     private var engineHasRenderedVideoFrame: Bool {
-        if let ksEngine = engine as? KSPlayerEngine { return ksEngine.hasRenderedVideoFrame }
+        if let vpEngine = engine as? VPlayerEngine { return vpEngine.hasRenderedVideoFrame }
         return (engine as? AVPlayerEngine)?.hasRenderedVideoFrame ?? true
     }
 
@@ -354,11 +354,15 @@ final class PlayerViewModel: ObservableObject {
             }
             .store(in: &engineCancellables)
 
-        if let ksEngine = engine as? KSPlayerEngine {
-            ksEngine.pictureInPictureActivePublisher
+        if let vpEngine = engine as? VPlayerEngine {
+            vpEngine.pictureInPictureActivePublisher
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
                 .assign(to: &$isPictureInPictureActive)
+            vpEngine.renderRevisionPublisher
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .assign(to: &$vplayerRenderRevision)
         }
     }
 
@@ -374,10 +378,10 @@ final class PlayerViewModel: ObservableObject {
         if needsAV == (engine is AVPlayerEngine) { return }
         engine.stop()
         engineCancellables.removeAll()
-        engine = needsAV ? AVPlayerEngine() : KSPlayerEngine()
+        engine = needsAV ? AVPlayerEngine() : VPlayerEngine()
         bindEngine()
 #if DEBUG
-        let name = needsAV ? "AVPlayer" : "KSPlayer"
+        let name = needsAV ? "AVPlayer" : "VPlayer"
         VanmoLogger.player.info("[Debug][Player] event=videoQualityEngine engine=\(name, privacy: .public) path=\(url.safePlaybackLogDescription, privacy: .public)")
 #endif
     }
@@ -438,8 +442,8 @@ final class PlayerViewModel: ObservableObject {
 
     func closePlayback() {
 #if os(iOS)
-        if let ksEngine = engine as? KSPlayerEngine {
-            ksEngine.disableAutomaticPictureInPicture()
+        if let vpEngine = engine as? VPlayerEngine {
+            vpEngine.disableAutomaticPictureInPicture()
         }
 #endif
         onDisappear(keepingPlaybackActive: false)
@@ -461,7 +465,7 @@ final class PlayerViewModel: ObservableObject {
         guard force || !didStopPlaybackResources else { return }
         didStopPlaybackResources = true
 #if DEBUG
-        let engineName = engine is KSPlayerEngine ? "ks" : "av"
+        let engineName = engine is VPlayerEngine ? "vplayer" : "av"
         let hasPrefetch = prefetchToken != nil
         VanmoLogger.player.info("[Debug][PlaybackPerf] event=cleanup platform=ios engine=\(engineName, privacy: .public) prefetch=\(hasPrefetch, privacy: .public)")
 #endif
@@ -530,7 +534,7 @@ final class PlayerViewModel: ObservableObject {
         resetPlaybackMetadata()
 
         let originalURL = await resolveCloudDriveStreamURLIfNeeded(item.fileURL)
-        let playbackURL = await resolveDiscPlaybackURLIfNeeded(originalURL)
+        let playbackURL = try await resolveDiscPlaybackURLIfNeeded(originalURL)
         guard generation == mediaGeneration else { return }
         directPlaybackURL = playbackURL
         let resolvedQuality = PlaybackVideoQuality.resolved(
@@ -556,9 +560,9 @@ final class PlayerViewModel: ObservableObject {
         var loadHeaders: [String: String] = [:]
         showsFullLocalCache = false
         prefetchProxyURL = nil
-        if qualified.url.isFileURL || Self.shouldBypassPrefetch(for: qualified.url) {
+        if !discSegments.isEmpty || qualified.url.isFileURL || Self.shouldBypassPrefetch(for: qualified.url) {
             loadURL = qualified.url
-            if qualified.url.isFileURL {
+            if !discSegments.isEmpty || qualified.url.isFileURL {
                 showsFullLocalCache = true
                 cacheStart = 0
                 cacheEnd = 1
@@ -733,11 +737,12 @@ final class PlayerViewModel: ObservableObject {
         introWindow = nil
         currentSubtitleContent = nil
         activeExternalSubtitleID = nil
-        activeRichSubtitleID = nil
+        activeEngineExternalSubtitleID = nil
         externalSubtitleTracks = []
         onlineSubtitleResults = []
         onlineSubtitleStatusMessage = nil
         discChapters = []
+        discSegments = []
         Task {
             await externalSubtitleManager.clear()
         }
@@ -830,14 +835,24 @@ final class PlayerViewModel: ObservableObject {
         } else {
             pendingPrefetchStart = nil
         }
+        if let vpEngine = engine as? VPlayerEngine {
+            if !discSegments.isEmpty {
+                try await vpEngine.load(segments: discSegments, startPosition: startPosition)
+            } else {
+                try await vpEngine.load(
+                    url: url,
+                    startPosition: startPosition,
+                    headers: headers,
+                    isLiveStream: item.isLiveStream
+                )
+            }
+            return
+        }
         if headers.isEmpty {
             try await engine.load(url: url, startPosition: startPosition)
             return
         }
-        guard let ksEngine = engine as? KSPlayerEngine else {
-            throw PlayerError.networkError("无法建立带鉴权的播放代理")
-        }
-        try await ksEngine.load(url: url, startPosition: startPosition, headers: headers)
+        throw PlayerError.networkError("无法建立带鉴权的播放代理")
     }
 
     private func usesOfficialDownloadLink() -> Bool {
@@ -854,7 +869,7 @@ final class PlayerViewModel: ObservableObject {
     /// 若当前条目来自需要自定义请求头的 OAuth 网盘，返回 header provider 交给 PrefetchProxy：
     /// - Google Drive：动态 Bearer token
     /// - 百度网盘：固定 User-Agent（dlink 下载/播放要求）
-    private func cloudDriveStreamingHeaderProvider() -> (() async -> [String: String])? {
+    private func cloudDriveStreamingHeaderProvider() -> (@Sendable () async -> [String: String])? {
         guard let modelContext, let connectionId = item.sourceConnectionId else { return nil }
         let descriptor = FetchDescriptor<SavedConnection>(
             predicate: #Predicate { $0.id == connectionId }
@@ -1025,8 +1040,8 @@ final class PlayerViewModel: ObservableObject {
 
     func setScaleMode(_ mode: VideoScaleMode) {
         config.scaleMode = mode
-        if let ksEngine = engine as? KSPlayerEngine {
-            ksEngine.setContentMode(mode.uiViewContentMode)
+        if let vpEngine = engine as? VPlayerEngine {
+            vpEngine.setScaleMode(mode)
         }
     }
 
@@ -1040,7 +1055,7 @@ final class PlayerViewModel: ObservableObject {
         let clamped = max(0, min(1, value))
         config.volume = clamped
         avPlayer?.volume = clamped
-        (engine as? KSPlayerEngine)?.setPlaybackVolume(clamped)
+        (engine as? VPlayerEngine)?.setPlaybackVolume(clamped)
     }
 
     func setVideoQuality(_ quality: PlaybackVideoQuality) {
@@ -1248,8 +1263,8 @@ final class PlayerViewModel: ObservableObject {
         #if os(iOS)
         if holdsFrame {
             let holdImage: UIImage?
-            if let ksEngine = engine as? KSPlayerEngine {
-                holdImage = await ksEngine.currentThumbnail()
+            if let vpEngine = engine as? VPlayerEngine {
+                holdImage = await vpEngine.currentThumbnail()
             } else {
                 holdImage = (engine as? AVPlayerEngine)?.currentFrameImage()
             }
@@ -1258,7 +1273,7 @@ final class PlayerViewModel: ObservableObject {
                 clearQualityHoldOnFrame = true
             }
 #if DEBUG
-            let holdSource = engine is KSPlayerEngine ? "ks" : "av"
+            let holdSource = engine is VPlayerEngine ? "vplayer" : "av"
             VanmoLogger.player.info("[Debug][Player] event=videoQualityHoldFrame engine=\(holdSource, privacy: .public) captured=\(holdImage != nil, privacy: .public)")
 #endif
         } else {
@@ -1450,7 +1465,7 @@ final class PlayerViewModel: ObservableObject {
         config.selectedAudioTrack = 0
         if previousEmbedded != nil { config.selectedSubtitleTrack = nil }
 #if DEBUG
-        let engineName = engine is KSPlayerEngine ? "ks" : "av"
+        let engineName = engine is VPlayerEngine ? "vplayer" : "av"
         let externalCount = externalSubtitleTracks.count
         VanmoLogger.player.info("[Debug][Player] event=videoQualityTracks engine=\(engineName, privacy: .public) embedded=\(embedded.count, privacy: .public) external=\(externalCount, privacy: .public) sameLayout=\(sameStreamLayout, privacy: .public)")
 #endif
@@ -1557,7 +1572,7 @@ final class PlayerViewModel: ObservableObject {
             return false
         }
         switch url.scheme?.lowercased() {
-        case "http", "https", "ftp", "sftp":
+        case "http", "https", "smb", "ftp", "sftp":
             return true
         default:
             return false
@@ -1658,19 +1673,19 @@ final class PlayerViewModel: ObservableObject {
         showNotice(title: L10n.tr("已标记片头结束"), message: end.formattedDuration)
     }
 
-    func toggleKSPictureInPicture() {
-        guard let ksEngine = engine as? KSPlayerEngine else { return }
-        if !ksEngine.isPictureInPictureSupported {
+    func toggleVPlayerPictureInPicture() {
+        guard let vpEngine = engine as? VPlayerEngine else { return }
+        if !vpEngine.isPictureInPictureSupported {
             showNotice(
                 title: L10n.tr("画中画不可用"),
-                message: "当前 KSPlayer 路径暂无法启动画中画。可尝试 MP4/MOV/HLS 等 AVFoundation 原生格式。"
+                message: L10n.tr("当前设备不支持画中画。")
             )
             return
         }
-        if !ksEngine.togglePictureInPicture() {
+        if !vpEngine.togglePictureInPicture() {
             showNotice(
                 title: L10n.tr("画中画暂不可用"),
-                message: "系统尚未允许当前视频进入画中画，请稍后重试或确认设备支持画中画。"
+                message: L10n.tr("系统尚未允许当前视频进入画中画，请稍后重试或确认设备支持画中画。")
             )
         }
     }
@@ -1748,14 +1763,14 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// 设置外挂字幕的时间偏移（正值表示字幕提前显示）。内嵌字幕由引擎渲染，暂不支持偏移。
+    /// 设置字幕的时间偏移（正值表示字幕提前显示）。VPlayer 同时支持内嵌和外挂字幕偏移。
     func setSubtitleDelay(_ delay: TimeInterval) {
         let clamped = min(10, max(-10, delay))
         config.subtitleDelay = clamped
         Task {
             await externalSubtitleManager.setDelay(clamped)
-            if activeRichSubtitleID != nil, let ksEngine = engine as? KSPlayerEngine {
-                ksEngine.setExternalRichSubtitleDelay(clamped)
+            if let vpEngine = engine as? VPlayerEngine {
+                vpEngine.setSubtitleDelay(clamped)
             }
             updateExternalSubtitle(at: currentTime)
         }
@@ -1768,11 +1783,11 @@ final class PlayerViewModel: ObservableObject {
         guard isCurrentMediaGeneration(generation) else { return }
         guard let index else {
             activeExternalSubtitleID = nil
-            activeRichSubtitleID = nil
+            activeEngineExternalSubtitleID = nil
             currentSubtitleContent = nil
             await externalSubtitleManager.clear()
             guard isCurrentMediaGeneration(generation) else { return }
-            (engine as? KSPlayerEngine)?.clearExternalRichSubtitle()
+            (engine as? VPlayerEngine)?.clearExternalSubtitle()
             await engine.selectSubtitleTrack(index: nil)
             return
         }
@@ -1782,42 +1797,40 @@ final class PlayerViewModel: ObservableObject {
             do {
                 await engine.selectSubtitleTrack(index: nil)
                 guard isCurrentMediaGeneration(generation) else { return }
-                if SubtitleFormat.detect(from: fileURL).isRichTextFormat {
-                    guard let ksEngine = engine as? KSPlayerEngine else {
-                        throw SubtitleError.assRenderingUnavailable
-                    }
+                if let vpEngine = engine as? VPlayerEngine {
                     await externalSubtitleManager.clear()
                     guard isCurrentMediaGeneration(generation) else { return }
-                    try await ksEngine.selectExternalRichSubtitle(url: fileURL, delay: config.subtitleDelay)
+                    try await vpEngine.selectExternalSubtitle(url: fileURL, delay: config.subtitleDelay)
                     guard isCurrentMediaGeneration(generation) else { return }
                     activeExternalSubtitleID = nil
-                    activeRichSubtitleID = track.id
-                    currentSubtitleContent = nil
+                    activeEngineExternalSubtitleID = track.id
                 } else {
-                    (engine as? KSPlayerEngine)?.clearExternalRichSubtitle()
+                    if SubtitleFormat.detect(from: fileURL).isRichTextFormat {
+                        throw SubtitleError.assRenderingUnavailable
+                    }
                     try await externalSubtitleManager.load(from: fileURL)
                     guard isCurrentMediaGeneration(generation) else { return }
                     await externalSubtitleManager.setDelay(config.subtitleDelay)
                     guard isCurrentMediaGeneration(generation) else { return }
                     activeExternalSubtitleID = track.id
-                    activeRichSubtitleID = nil
+                    activeEngineExternalSubtitleID = nil
                     updateExternalSubtitle(at: currentTime)
                 }
             } catch {
                 guard isCurrentMediaGeneration(generation) else { return }
                 VanmoLogger.subtitle.error("[PlayerVM] Failed to load external subtitle: \(error.localizedDescription)")
                 activeExternalSubtitleID = nil
-                activeRichSubtitleID = nil
+                activeEngineExternalSubtitleID = nil
                 currentSubtitleContent = nil
                 showNotice(title: L10n.tr("字幕不可用"), message: error.localizedDescription)
             }
         } else {
             activeExternalSubtitleID = nil
-            activeRichSubtitleID = nil
+            activeEngineExternalSubtitleID = nil
             currentSubtitleContent = nil
             await externalSubtitleManager.clear()
             guard isCurrentMediaGeneration(generation) else { return }
-            (engine as? KSPlayerEngine)?.clearExternalRichSubtitle()
+            (engine as? VPlayerEngine)?.clearExternalSubtitle()
             await engine.selectSubtitleTrack(index: index)
         }
     }
@@ -2359,8 +2372,8 @@ final class PlayerViewModel: ObservableObject {
     private func loadChapters() {
         if !discChapters.isEmpty {
             chapters = discChapters
-        } else if let ksEngine = engine as? KSPlayerEngine {
-            chapters = ksEngine.availableChapters
+        } else if let vpEngine = engine as? VPlayerEngine {
+            chapters = vpEngine.availableChapters
         }
         refreshIntroWindow(serverWindow: nil)
         loadIntroMarkersIfNeeded()
@@ -2406,101 +2419,51 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func resolveDiscPlaybackURLIfNeeded(_ url: URL) async -> URL {
+    private func resolveDiscPlaybackURLIfNeeded(_ url: URL) async throws -> URL {
+        discSegments = []
         guard MediaFormatProbe.isDiscImage(url) else { return url }
-        guard url.isFileURL else {
-            showNotice(
-                title: L10n.tr("远程原盘将直接尝试播放"),
-                message: "远程 BDMV/ISO 的 playlist 随机读取尚受限，当前会先交给 KSPlayer 直接尝试。"
-            )
-            return url
-        }
         guard url.pathExtension.lowercased() != "iso" else {
-            showNotice(
-                title: L10n.tr("ISO playlist 解析暂不可用"),
-                message: "当前未引入 UDF/libbluray，ISO 会先交给 KSPlayer 直接尝试播放；未加密 BDMV 目录和 .mpls 已支持 playlist 解析。"
-            )
+            throw PlayerError.loadFailed(L10n.tr("当前版本暂不支持 .iso 镜像直接播放"))
+        }
+        guard url.isFileURL else {
+            throw PlayerError.loadFailed(L10n.tr("远程 BDMV 原盘暂不支持直接播放，请下载到本地后播放"))
+        }
+        if url.pathExtension.lowercased() == "m2ts" {
             return url
         }
 
         do {
             let parser = BDMVPlaylistParser()
             let structure = try await parser.parseStructure(at: url)
-            guard let playlist = structure.mainPlaylist else { return url }
-            discChapters = Self.chapters(from: playlist)
-            if let playbackURL = Self.playbackURL(for: playlist, originalURL: url) {
-                VanmoLogger.player.info("[PlayerVM] resolved BDMV playlist \(playlist.id) to \(playbackURL.absoluteString)")
-                return playbackURL
+            guard let playlist = structure.mainPlaylist, !playlist.segments.isEmpty,
+                  let root = Self.bdmvRoot(for: url) else {
+                throw PlayerError.loadFailed(L10n.tr("原盘解析失败：未找到可播放的原盘片段"))
             }
-            showNotice(
-                title: L10n.tr("原盘 playlist 已解析"),
-                message: "已识别 \(playlist.id)，但播放片段路径无法定位，将回退为直接播放原始路径。"
-            )
+            discChapters = Self.chapters(from: playlist)
+            let bdmvParent = root.deletingLastPathComponent()
+            let segments = playlist.segments.map { segment in
+                VPlayerSegmentInput(
+                    url: bdmvParent.appendingPathComponent(segment.relativePath),
+                    duration: segment.duration > 0 ? segment.duration : nil
+                )
+            }
+            discSegments = segments
+            VanmoLogger.player.info("[PlayerVM] resolved BDMV playlist \(playlist.id) to \(segments.count) segment(s)")
+            return segments[0].url
+        } catch let error as PlayerError {
+            throw error
         } catch {
             VanmoLogger.player.error("[PlayerVM] BDMV playlist parse failed: \(error.localizedDescription)")
-            showNotice(
-                title: L10n.tr("原盘解析失败"),
-                message: "\(error.localizedDescription)。将回退为 KSPlayer 直接尝试播放。"
-            )
+            throw PlayerError.loadFailed("原盘解析失败：\(error.localizedDescription)")
         }
-        return url
     }
 
     private static func shouldBypassPrefetch(for url: URL) -> Bool {
         switch url.scheme?.lowercased() {
-        case "concat", "smb":
+        case "concat":
             return true
         default:
             return PrefetchConfig.isMediaServerPlaylist(url) || PrefetchConfig.isPlaylist(url)
-        }
-    }
-
-    private static func playbackURL(for playlist: DiscPlaylist, originalURL: URL) -> URL? {
-        guard let root = bdmvRoot(for: originalURL), !playlist.segments.isEmpty else { return nil }
-        if playlist.segments.count == 1 {
-            return root
-                .deletingLastPathComponent()
-                .appendingPathComponent(playlist.segments[0].relativePath)
-        }
-
-        return makeLocalDiscPlaylistFile(for: playlist, bdmvParent: root.deletingLastPathComponent())
-    }
-
-    private static func makeLocalDiscPlaylistFile(for playlist: DiscPlaylist, bdmvParent: URL) -> URL? {
-        guard let directory = try? FileManager.default.url(
-            for: .cachesDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ).appendingPathComponent("DiscPlaylists", isDirectory: true) else {
-            return nil
-        }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        let targetDuration = max(1, Int(ceil(playlist.segments.map(\.duration).max() ?? 1)))
-        var lines = [
-            "#EXTM3U",
-            "#EXT-X-VERSION:3",
-            "#EXT-X-PLAYLIST-TYPE:VOD",
-            "#EXT-X-TARGETDURATION:\(targetDuration)",
-            "#EXT-X-MEDIA-SEQUENCE:0",
-        ]
-
-        for segment in playlist.segments {
-            let segmentURL = bdmvParent.appendingPathComponent(segment.relativePath)
-            lines.append(String(format: "#EXTINF:%.3f,", segment.duration))
-            lines.append(segmentURL.absoluteString)
-        }
-        lines.append("#EXT-X-ENDLIST")
-
-        let fileName = "\(playlist.id.replacingOccurrences(of: ".", with: "-"))-\(UUID().uuidString).m3u8"
-        let playlistURL = directory.appendingPathComponent(fileName)
-        do {
-            try lines.joined(separator: "\n").write(to: playlistURL, atomically: true, encoding: .utf8)
-            return playlistURL
-        } catch {
-            VanmoLogger.player.error("[PlayerVM] failed to write BDMV helper playlist: \(error.localizedDescription)")
-            return nil
         }
     }
 
@@ -2614,12 +2577,12 @@ final class PlayerViewModel: ObservableObject {
         showControlsBriefly()
     }
 
-    /// KSPlayer 拖动预览走 `scrubPreviewLane`，从不读引擎的预览缓存。AVPlayer 播 HLS 转码时也走它：
+    /// VPlayer 拖动预览走 `scrubPreviewLane`（`ScrubPreviewSession`），从不读引擎的预览缓存。AVPlayer 播 HLS 转码时也走它：
     /// `AVAssetImageGenerator` 取不到 HLS 的帧，预览路读的是原始源，与播放引擎无关。
     private var usesScrubPreviewLane: Bool {
         guard let previewLaneURL else { return false }
-        if engine is KSPlayerEngine { return true }
-        // 源本身就是播放列表时，第二路 KSPlayer 打开它会在服务端再起一路转码。
+        if engine is VPlayerEngine { return discSegments.isEmpty }
+        // 源本身就是播放列表时，第二路打开它会在服务端再起一路转码。
         guard !Self.isTranscodePlaylist(previewLaneURL) else { return false }
         return activePlaybackURL.map(Self.isTranscodePlaylist) ?? false
     }
@@ -2706,17 +2669,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func configureSeekPreviewSource(originalURL: URL, headers: [String: String]) {
-        guard let ksEngine = engine as? KSPlayerEngine else { return }
-        let previewURL: URL?
-        if LibavformatOpenGate.needsExclusiveOpen(originalURL) {
-            previewURL = nil
-        } else {
-            let scheme = originalURL.scheme?.lowercased() ?? ""
-            previewURL = originalURL.isFileURL || scheme == "http" || scheme == "https"
-                ? originalURL
-                : nil
-        }
-        ksEngine.configureSeekPreview(sourceURL: previewURL, headers: headers)
+        _ = originalURL
+        _ = headers
     }
 
     /// 整体长按时将播放速度提升至最高倍速，松手恢复。

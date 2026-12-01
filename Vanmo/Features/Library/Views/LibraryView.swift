@@ -6,6 +6,7 @@ import VanmoCore
 struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var connectionsViewModel: ConnectionsViewModel
     @StateObject private var viewModel = LibraryViewModel()
@@ -86,9 +87,6 @@ struct LibraryView: View {
                 libraryContent
             }
             .scrollIndicators(.hidden)
-            .refreshable {
-                await viewModel.refreshEmbyHome(connections: connectionsViewModel.savedConnections)
-            }
         }
     }
 
@@ -218,8 +216,13 @@ struct LibraryView: View {
     private var topSearchAndStatusBar: some View {
         HStack(spacing: 10) {
             Button {
+#if DEBUG
+                VanmoLogger.library.info("[Debug][Home] searchTap")
+#endif
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                appState.selectedTab = .search
+                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
+                    appState.focusSearch()
+                }
             } label: {
                 HStack(spacing: 9) {
                     Image("CatSearchIcon")

@@ -1,26 +1,28 @@
-import AVFoundation
-import KSPlayer
+import CoreGraphics
+import Foundation
 import UIKit
 import VanmoCore
+import VPlayer
+import VPlayerConfig
+import VPlayerTypes
 
-/// 拖动预览用的第二路播放器。不暂停、不 seek 正在播放的那一路。
+/// 拖动预览用的第二路会话。基于 `VPlayer.ScrubPreviewSession`（硬解优先+软解自动降级，仅解关键帧）。
 @MainActor
 final class ScrubPreviewLane {
     var onFrame: ((UIImage) -> Void)?
 
-    private var player: KSMEPlayer?
-    private var delegate: PreviewLaneDelegate?
+    private var session: ScrubPreviewSession?
     private var proxyToken: String?
     private var sharedProxyURL: URL?
     private var openedSharedProxyURL: URL?
+    private var byteSourceAdapter: VPlayerByteSourceAdapter?
     private var latestTime: TimeInterval?
     private var captureTask: Task<Void, Never>?
-    private var openTask: Task<Void, Never>?
     private var isReady = false
     private var isClosed = false
     private var sourceURL: URL?
     private var sourceHeaders: [String: String] = [:]
-    private var sourceHeaderProvider: (() async -> [String: String])?
+    private var sourceHeaderProvider: (@Sendable () async -> [String: String])?
     private var trickplay: EmbyTrickplayInfo?
     private var trickplayResolved = false
     private var trickplaySheets: [Int: CGImage] = [:]
@@ -29,22 +31,20 @@ final class ScrubPreviewLane {
         at time: TimeInterval,
         originalURL: URL,
         headers: [String: String],
-        headerProvider: (() async -> [String: String])?,
+        headerProvider: (@Sendable () async -> [String: String])?,
         sharedProxyURL: URL? = nil
     ) {
         isClosed = false
         if let openedSharedProxyURL, openedSharedProxyURL != sharedProxyURL {
-            // 播放端换源（如切到 HLS 转码）会注销共享的预取 token，继续读它只会拿不到帧。
 #if DEBUG
             VanmoLogger.player.info("[Debug][Player] event=previewLaneReset reason=sharedProxyChanged")
 #endif
-            resetPlayer()
+            resetSession()
         } else if proxyToken != nil, let sharedProxyURL, PrefetchConfig.isProxyURL(sharedProxyURL) {
-            // 播放端重新有了预取会话，就不再另开一路上游。
 #if DEBUG
             VanmoLogger.player.info("[Debug][Player] event=previewLaneReset reason=sharedProxyAvailable")
 #endif
-            resetPlayer()
+            resetSession()
         }
         latestTime = time
         sourceURL = originalURL
@@ -57,27 +57,32 @@ final class ScrubPreviewLane {
     func close() {
         isClosed = true
         latestTime = nil
-        openTask?.cancel()
-        openTask = nil
         captureTask?.cancel()
         captureTask = nil
 #if DEBUG
         VanmoLogger.player.info("[Debug][Player] event=previewLaneClose hadProxy=\(self.proxyToken != nil, privacy: .public)")
 #endif
-        resetPlayer()
+        resetSession()
         onFrame = nil
     }
 
-    private func resetPlayer() {
+    private func resetSession() {
         isReady = false
-        player?.shutdown()
-        player = nil
-        delegate = nil
+        let existingSession = session
+        session = nil
+        let existingAdapter = byteSourceAdapter
+        byteSourceAdapter = nil
         openedSharedProxyURL = nil
-        if let token = proxyToken {
-            proxyToken = nil
+        let token = proxyToken
+        proxyToken = nil
+
+        if existingSession != nil || existingAdapter != nil || token != nil {
             Task {
-                await PrefetchProxy.shared.unregister(token: token)
+                await existingSession?.close()
+                existingAdapter?.close()
+                if let token {
+                    await PrefetchProxy.shared.unregister(token: token)
+                }
             }
         }
     }
@@ -85,8 +90,7 @@ final class ScrubPreviewLane {
     private func open(
         originalURL: URL,
         headers: [String: String],
-        headerProvider: (() async -> [String: String])?,
-        startTime: TimeInterval
+        headerProvider: (@Sendable () async -> [String: String])?
     ) async {
         let resolved = await Self.resolve(
             originalURL: originalURL,
@@ -102,35 +106,54 @@ final class ScrubPreviewLane {
         }
         proxyToken = resolved.token
         openedSharedProxyURL = resolved.token == nil && PrefetchConfig.isProxyURL(resolved.url) ? resolved.url : nil
-        let options = KSOptions()
-        options.isAccurateSeek = false
-        options.isSecondOpen = !PrefetchConfig.shouldDisableSecondOpen(for: resolved.url)
-        options.hardwareDecode = true
-        options.startPlayTime = max(0, startTime)
-        options.formatContextOptions["probesize"] = 512 * 1024
-        options.formatContextOptions["analyzeduration"] = 2_000_000
-        options.formatContextOptions["buffer_size"] = 512 * 1024
-        if !resolved.headers.isEmpty {
-            options.appendHeader(resolved.headers)
-        }
 
-        let readyDelegate = PreviewLaneDelegate()
-        delegate = readyDelegate
-        let previousAudio = KSOptions.audioPlayerType
-        KSOptions.audioPlayerType = SilentPreviewAudioOutput.self
-        let previewPlayer = KSMEPlayer(url: resolved.url, options: options)
-        KSOptions.audioPlayerType = previousAudio
-        previewPlayer.delegate = readyDelegate
-        previewPlayer.isMuted = true
-        player = previewPlayer
+        let decodePolicy: DecodePolicy = PlaybackPreferences.hardwareDecodingEnabled ? .hardwareFirst : .softwareOnly
+        let previewSession = ScrubPreviewSession(
+            probe: ProbeConfiguration(maxProbeBytes: 512 * 1024, maxAnalyzeSeconds: 2.0),
+            ioBufferSize: 65536,
+            decodePolicy: decodePolicy
+        )
+        session = previewSession
+
+        do {
+            if resolved.url.usesSMBScheme || resolved.url.usesFTPScheme || resolved.url.usesSFTPScheme {
+                guard let adapter = VPlayerByteSourceAdapter(url: resolved.url) else {
+                    return
+                }
+                byteSourceAdapter = adapter
+                try await previewSession.open(source: adapter)
+            } else if resolved.url.isFileURL {
+                try await previewSession.open(url: resolved.url)
+            } else {
+                let network = NetworkConfiguration(
+                    headers: resolved.headers,
+                    timeoutSeconds: 10,
+                    persistentConnection: true,
+                    isSeekable: true,
+                    reconnect: .disabled,
+                    allowsAdaptivePlaylists: PrefetchConfig.isPlaylist(resolved.url)
+                )
+                try await previewSession.open(url: resolved.url, network: network)
+            }
+
+            guard !isClosed, session === previewSession else {
+                await previewSession.close()
+                return
+            }
+            isReady = true
 #if DEBUG
-        VanmoLogger.player.info("[Debug][Player] event=previewLaneOpen mode=\(resolved.mode, privacy: .public) hardwareDecode=true url=\(resolved.url.safePlaybackLogDescription, privacy: .public)")
+            VanmoLogger.player.info("[Debug][Player] event=previewLaneOpen mode=\(resolved.mode, privacy: .public) hw=\(previewSession.isHardwareDecodeActive, privacy: .public) url=\(resolved.url.safePlaybackLogDescription, privacy: .public)")
 #endif
-        previewPlayer.prepareToPlay()
-        let opened = await readyDelegate.waitForReady()
-        guard opened, !isClosed, player === previewPlayer else { return }
-        isReady = true
-        previewPlayer.play()
+        } catch {
+#if DEBUG
+            VanmoLogger.player.error("[Debug][Player] event=previewLaneFail error=\(error.localizedDescription, privacy: .public)")
+#endif
+            if session === previewSession {
+                resetSession()
+            } else {
+                await previewSession.close()
+            }
+        }
     }
 
     private func kickCapture() {
@@ -144,7 +167,7 @@ final class ScrubPreviewLane {
         defer { captureTask = nil }
         while !isClosed, !Task.isCancelled {
             guard let started = latestTime else { return }
-            try? await Task.sleep(for: .milliseconds(100))
+            try? await Task.sleep(for: .milliseconds(80))
             guard !isClosed, let time = latestTime else { return }
             if abs(time - started) > 1 {
                 continue
@@ -154,7 +177,7 @@ final class ScrubPreviewLane {
                 publish(image, at: time, source: "trickplay")
                 continue
             }
-            await ensurePlayer(startTime: time)
+            await ensureSession()
             guard isReady, let image = await keyframeImage(at: time) else { continue }
             if let newer = latestTime, abs(newer - time) > 2 {
                 continue
@@ -170,82 +193,39 @@ final class ScrubPreviewLane {
         onFrame?(image)
     }
 
-    private func ensurePlayer(startTime: TimeInterval) async {
-        guard player == nil, let sourceURL else { return }
+    private func ensureSession() async {
+        guard session == nil, let sourceURL else { return }
         await open(
             originalURL: sourceURL,
             headers: sourceHeaders,
-            headerProvider: sourceHeaderProvider,
-            startTime: startTime
+            headerProvider: sourceHeaderProvider
         )
     }
 
     private func keyframeImage(at time: TimeInterval) async -> UIImage? {
-        guard let player else { return nil }
+        guard let session else { return nil }
 #if DEBUG
         let startedAt = CFAbsoluteTimeGetCurrent()
         VanmoLogger.player.info("[Debug][Player] event=previewLaneSeekStart time=\(time, privacy: .public)")
 #endif
-        await seek(player, to: time)
-        guard !isClosed else { return nil }
-        (player.view as? MetalPlayView)?.flush()
-        player.play()
-        var image: CGImage?
-        var reason = "none"
-        for _ in 0..<30 {
-            if let newer = latestTime, abs(newer - time) > 2 { break }
-            (player.view as? MetalPlayView)?.readNextFrame()
-            guard let next = await player.thumbnailImageAtCurrentTime() else {
-                try? await Task.sleep(for: .milliseconds(40))
-                continue
+        do {
+            guard let cgImage = try await session.previewImage(at: max(0, time), maximumPixelSize: 240) else {
+                return nil
             }
-            if let displayed = displayedTime(of: player), abs(displayed - time) < 2.5 {
-                image = next
-                reason = "pts"
-                break
-            }
-            if abs(player.currentPlaybackTime - time) < 2.5 {
-                image = next
-                reason = "clock"
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(40))
-        }
-        player.pause()
 #if DEBUG
-        let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
-        let clock = player.currentPlaybackTime
-        VanmoLogger.player.info("[Debug][Player] event=previewLaneSeekEnd time=\(time, privacy: .public) clock=\(clock, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) image=\(image != nil, privacy: .public) reason=\(reason, privacy: .public)")
+            let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
+            VanmoLogger.player.info("[Debug][Player] event=previewLaneSeekEnd time=\(time, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) hw=\(session.isHardwareDecodeActive, privacy: .public)")
 #endif
-        guard let image else { return nil }
-        return Self.scaled(image, maxPixelSize: 240)
-    }
-
-    private func displayedTime(of player: KSMEPlayer) -> TimeInterval? {
-        guard let layer = (player.view as? MetalPlayView)?.displayLayer.timebase else { return nil }
-        let seconds = CMTimebaseGetTime(layer).seconds
-        guard seconds.isFinite, seconds > 0.2 else { return nil }
-        return seconds
-    }
-
-    private func seek(_ player: KSMEPlayer, to time: TimeInterval) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let gate = PlaybackSeekCompletionGate(continuation)
-            player.seek(time: max(0, time)) { _ in
-                gate.resume()
-            }
-            let timeout = Task {
-                try? await Task.sleep(for: .seconds(4))
-                _ = gate.resume()
-            }
-            gate.installTimeout(timeout)
+            return UIImage(cgImage: cgImage)
+        } catch {
+            return nil
         }
     }
 
     private static func resolve(
         originalURL: URL,
         headers: [String: String],
-        headerProvider: (() async -> [String: String])?,
+        headerProvider: (@Sendable () async -> [String: String])?,
         sharedProxyURL: URL?
     ) async -> (url: URL, headers: [String: String], token: String?, mode: String) {
         if let sharedProxyURL, PrefetchConfig.isProxyURL(sharedProxyURL) {
@@ -268,9 +248,6 @@ final class ScrubPreviewLane {
         if !trickplayResolved {
             trickplay = await EmbyTrickplayInfo.load(from: sourceURL)
             trickplayResolved = true
-#if DEBUG
-            VanmoLogger.player.info("[Debug][Player] event=previewLaneTrickplay available=\(self.trickplay != nil, privacy: .public)")
-#endif
         }
         guard let trickplay else { return nil }
         let index = trickplay.index(at: time)
@@ -289,21 +266,10 @@ final class ScrubPreviewLane {
         if url.isFileURL { return true }
         return PrefetchConfig.isMediaServerPlaylist(url)
     }
-
-    private static func scaled(_ image: CGImage, maxPixelSize: Int) -> UIImage {
-        let longest = max(image.width, image.height)
-        guard longest > maxPixelSize else { return UIImage(cgImage: image) }
-        let scale = CGFloat(maxPixelSize) / CGFloat(longest)
-        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: size))
-        }
-    }
 }
 
 private struct EmbyTrickplayInfo: Sendable {
-        let interval: TimeInterval
+    let interval: TimeInterval
     let tileWidth: Int
     let tileHeight: Int
     let imageBase: URL
@@ -410,63 +376,5 @@ private struct EmbyTrickplayInfo: Sendable {
         }
         guard let best = parsed.max(by: { $0.4 < $1.4 }) else { return nil }
         return (best.0, best.1, best.2, best.3)
-    }
-}
-
-private final class SilentPreviewAudioOutput: AudioOutput {
-    var renderSource: (any OutputRenderSourceDelegate)?
-    var playbackRate: Float = 1
-    var volume: Float = 0
-    var isMuted = true
-
-    func prepare(audioFormat: AVAudioFormat) {}
-    func play() {}
-    func pause() {}
-    func flush() {}
-}
-
-@MainActor
-private final class PreviewLaneDelegate: NSObject, MediaPlayerDelegate {
-    private var continuation: CheckedContinuation<Bool, Never>?
-    private var finished = false
-
-    func waitForReady() async -> Bool {
-        await withCheckedContinuation { continuation in
-            if finished {
-                continuation.resume(returning: true)
-            } else {
-                self.continuation = continuation
-            }
-        }
-    }
-
-    nonisolated func readyToPlay(player: some MediaPlayerProtocol) {
-        Task { @MainActor in
-            self.finish(success: true)
-        }
-    }
-
-    nonisolated func changeLoadState(player: some MediaPlayerProtocol) {}
-
-    nonisolated func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {}
-
-    nonisolated func playBack(player: some MediaPlayerProtocol, loopCount: Int) {}
-
-    nonisolated func finish(player: some MediaPlayerProtocol, error: Error?) {
-        Task { @MainActor in
-            if let error {
-#if DEBUG
-                VanmoLogger.player.error("[Debug][Player] event=previewLaneFail error=\(error.localizedDescription, privacy: .public)")
-#endif
-                self.finish(success: false)
-            }
-        }
-    }
-
-    private func finish(success: Bool) {
-        guard !finished else { return }
-        finished = success
-        continuation?.resume(returning: success)
-        continuation = nil
     }
 }

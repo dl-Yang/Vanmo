@@ -53,6 +53,9 @@ ln -s "$ROOT/VanmoMac" "$MIRROR/VanmoMac"
 ln -s "$ROOT/VanmoDownloadWidget" "$MIRROR/VanmoDownloadWidget"
 ln -s "$ROOT/Packages" "$MIRROR/Packages"
 ln -s "$ROOT/Config" "$MIRROR/Config"
+if [[ -d "$(dirname "$ROOT")/vplayer" ]]; then
+  ln -s "$(dirname "$ROOT")/vplayer" "$TMP/vplayer"
+fi
 
 if ! xcodegen generate --spec "$MIRROR/project.yml" --project "$MIRROR" --project-root "$MIRROR" --quiet; then
   fail "xcodegen generate failed (non-mutating temp mirror)"

@@ -40,6 +40,18 @@ struct SearchView: View {
             guard let connectionId = notification.object as? UUID else { return }
             viewModel.removeResults(forConnectionId: connectionId)
         }
+        .onChange(of: appState.pendingSearchFocus, initial: true) { _, pending in
+            guard pending else { return }
+            appState.consumeSearchFocusRequest()
+#if DEBUG
+            VanmoLogger.library.info("[Debug][Search] focusRequest consumed")
+#endif
+            // 等 tab 切换完成后再聚焦，否则键盘请求会在视图上屏前被丢弃。
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                isSearchFocused = true
+            }
+        }
     }
 
     // MARK: - Ambient Glows

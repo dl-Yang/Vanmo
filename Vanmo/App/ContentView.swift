@@ -66,6 +66,17 @@ struct ContentView: View {
                 isTabBarHidden = hidden
             }
         }
+        // 设置子页 pop 后 preference 不会再派发 false，路径回到根时主动恢复 TabBar。
+        .onChange(of: appState.settingsPath.isEmpty) { _, isEmpty in
+#if DEBUG
+            let hidden = isTabBarHidden
+            VanmoLogger.library.info("[Debug][TabBar] settingsPathEmpty=\(isEmpty, privacy: .public) tabBarHidden=\(hidden, privacy: .public)")
+#endif
+            guard isEmpty else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isTabBarHidden = false
+            }
+        }
         .statusBarHidden(islandHandoff.hidesStatusBar)
         .modifier(PlayerPresentationModifier())
         .overlay {

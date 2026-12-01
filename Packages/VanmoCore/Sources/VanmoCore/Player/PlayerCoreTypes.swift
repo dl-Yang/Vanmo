@@ -242,7 +242,7 @@ public enum SupportedFormat: Sendable {
 
     /// 本地下载和远程 HTTP remux（常见 HEVC/HDR 封进 `.mp4`）在 AVPlayer 上会 Cannot Open。
     /// HLS 播放列表仍留给 AVPlayer。
-    public static func prefersKSPlayer(for url: URL) -> Bool {
+    public static func prefersVPlayer(for url: URL) -> Bool {
         if detect(from: url) == .ffmpeg { return true }
         let ext = url.pathExtension.lowercased()
         return MediaFormatProbe.nativeVideoExtensions.contains(ext)

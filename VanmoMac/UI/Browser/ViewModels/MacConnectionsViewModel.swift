@@ -67,6 +67,9 @@ final class MacConnectionsViewModel: ObservableObject {
             await MediaProbeQueue.shared.setURLResolver { item in
                 try await Self.resolveProbeURL(for: item, context: context)
             }
+            await MediaProbeQueue.shared.setHeaderResolver { connectionId in
+                await Self.streamingHeaderProvider(connectionId: connectionId, context: context)
+            }
             await VideoThumbnailQueue.shared.setURLResolver { item in
                 try await Self.resolveProbeURL(for: item, context: context)
             }

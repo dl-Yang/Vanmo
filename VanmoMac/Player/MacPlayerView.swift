@@ -155,10 +155,11 @@ struct MacPlayerView: View {
 
     private var playbackSurface: some View {
         ZStack {
-            if viewModel.usesKSPlayer {
-                MacKSPlayerView(
-                    videoView: viewModel.ksVideoView,
-                    scaleMode: viewModel.config.scaleMode
+            if let vplayer = viewModel.vplayerInstance {
+                MacVPlayerView(
+                    player: vplayer,
+                    scaleMode: viewModel.config.scaleMode,
+                    renderRevision: viewModel.vplayerRenderRevision
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
@@ -169,7 +170,7 @@ struct MacPlayerView: View {
             }
 
             MacSubtitleOverlayView(
-                text: viewModel.currentSubtitleText,
+                content: viewModel.currentSubtitleContent,
                 style: viewModel.subtitleStyle
             )
             .ignoresSafeArea()

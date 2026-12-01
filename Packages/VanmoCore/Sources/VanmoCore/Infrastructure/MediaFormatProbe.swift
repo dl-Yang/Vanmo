@@ -6,7 +6,7 @@ public enum MediaFormatProbe {
     /// AVFoundation 原生可直接播放的视频容器
     public static let nativeVideoExtensions: Set<String> = ["mp4", "mov", "m4v"]
 
-    /// 需要 KSPlayer / FFmpeg 的视频容器
+    /// 需要 VPlayer / FFmpeg 的视频容器
     public static let ffmpegVideoExtensions: Set<String> = [
         "mkv", "avi", "wmv", "flv", "rmvb", "rm", "ts", "m2ts",
         "webm", "ogv", "3gp", "asf", "vob", "mpg", "mpeg"

@@ -20,9 +20,21 @@ Out of default scope for a validation plan: downloads, library scan persistence,
 
 ## Current Plans
 
+### Implementation, VPlayer SDK migration (GPL removal)
+
+- [`2026-12-01-vplayer-sdk-migration.md`](2026-12-01-vplayer-sdk-migration.md) — **In progress.** Replace KSPlayer and GPL FFmpeg across iOS and macOS with LGPL `VPlayer` binary XCFrameworks
+
 ### Implementation, blocked on 115 Open Platform credentials
 
 - [`2026-10-21-drive115-open-platform-integration.md`](2026-10-21-drive115-open-platform-integration.md) — **Blocked.** Replaces the 115 placeholder with official QR authorization, listing, stream, and download; needs an approved 115 Open Platform application
+
+### Bug fix, awaiting physical-device acceptance
+
+- [`2026-11-19-ios-bugfix-batch.md`](2026-11-19-ios-bugfix-batch.md) — **In progress.** Unresponsive player glass buttons, Settings tab bar restore, Home pull-to-refresh removal, Home search focus and Search latency; 4K player crash root-caused in KSPlayer 2.3.4, fix deferred
+
+### Planning, VPlayer migration boundary follow-ups
+
+- [`2026-11-30-iso-disc-and-hls-boundary.md`](2026-11-30-iso-disc-and-hls-boundary.md) — **Not started.** Pure-Swift read-only UDF `.iso` extent reader, HLS `.m3u8` routing boundary, and `NetworkConfiguration` wiring for probe/thumbnail extraction
 
 ## Rules
 
