@@ -105,12 +105,15 @@ final class MacScrubPreviewLane {
             } else if url.isFileURL {
                 try await previewSession.open(url: url)
             } else {
+                let isLocalhostProxy = PrefetchConfig.isProxyURL(url)
                 let network = NetworkConfiguration(
                     headers: sourceHeaders,
                     timeoutSeconds: 10,
-                    persistentConnection: true,
+                    persistentConnection: !isLocalhostProxy,
                     isSeekable: true,
-                    reconnect: .disabled,
+                    reconnect: isLocalhostProxy
+                        ? ReconnectPolicy(isEnabled: true, maxRetries: 2, maxDelaySeconds: 1)
+                        : .disabled,
                     allowsAdaptivePlaylists: PrefetchConfig.isPlaylist(url)
                 )
                 try await previewSession.open(url: url, network: network)

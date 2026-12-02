@@ -609,32 +609,13 @@ struct PlayerView: View {
                         viewModel.updateScrubTarget(fraction)
                     },
                     onSeek: { fraction in
-                        viewModel.seek(to: fraction * viewModel.duration)
+                        viewModel.commitScrub(toFraction: fraction)
                     }
                 )
-                .overlay(alignment: .topLeading) {
-                    if viewModel.seekPreviewActive {
-                        anchoredScrubPreview
-                    }
-                }
 
                 controlsRow
             }
         }
-    }
-
-    private var anchoredScrubPreview: some View {
-        GeometryReader { proxy in
-            let trackWidth = max(proxy.size.width, 144)
-            let fraction = viewModel.duration > 0 ? min(max(viewModel.seekTime / viewModel.duration, 0), 1) : 0
-            let rawX = fraction * trackWidth
-            let clampedX = min(max(rawX, 72), max(trackWidth - 72, 72))
-
-            scrubPreviewCard
-                .position(x: clampedX, y: -56)
-        }
-        .frame(height: 1)
-        .allowsHitTesting(false)
     }
 
     private var controlsRow: some View {
@@ -874,76 +855,10 @@ struct PlayerView: View {
                 )
                 .transition(.scale.combined(with: .opacity))
             }
-
-            if viewModel.seekPreviewActive && !viewModel.controlsVisible {
-                scrubPreviewCard
-                    .transition(.scale.combined(with: .opacity))
-            }
         }
         .animation(.easeInOut(duration: 0.2), value: viewModel.brightnessOverlay)
         .animation(.easeInOut(duration: 0.2), value: viewModel.volumeOverlay)
         .animation(.easeInOut(duration: 0.2), value: viewModel.seekOverlay)
-        .animation(.easeInOut(duration: 0.15), value: viewModel.seekPreviewActive)
-    }
-
-    private var scrubPreviewCard: some View {
-        ZStack(alignment: .bottom) {
-            Group {
-                if let image = viewModel.seekPreviewImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        CatDesign.mediaPlaceholder
-                        Image(systemName: viewModel.seekPreviewForward ? "forward.fill" : "backward.fill")
-                            .font(.title3)
-                            .foregroundStyle(CatDesign.glowAmber)
-                    }
-                }
-            }
-            .frame(width: 144, height: 82)
-            .clipped()
-
-            LinearGradient(
-                colors: [.clear, Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255).opacity(0.88)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 38)
-
-            Text(viewModel.seekTime.formattedDuration)
-                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                .foregroundStyle(CatDesign.glowAmber)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2.5)
-                .background(
-                    Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.73),
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        Color(red: 244 / 255, green: 239 / 255, blue: 230 / 255).opacity(0.20),
-                        lineWidth: 0.75
-                    )
-                )
-                .padding(.bottom, 6)
-        }
-        .frame(width: 144, height: 82)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(CatDesign.glowAmber.opacity(0.60), lineWidth: 1.2)
-        )
-        .shadow(color: .black.opacity(0.70), radius: 22, y: 10)
-        .overlay(alignment: .top) {
-            Image("CatLeaningPreview")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 46, height: 30)
-                .offset(x: 3, y: -26)
-                .allowsHitTesting(false)
-        }
     }
 
     private var rateBoostIndicator: some View {

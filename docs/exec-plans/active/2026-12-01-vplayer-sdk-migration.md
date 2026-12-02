@@ -20,7 +20,7 @@ Replace `KSPlayer` and all legacy/GPL FFmpeg dependencies (`FFmpegKit`, `libsmbc
   - iOS & macOS subtitle overlay rendering driven by `VPlayer.subtitles(at:)` (`SubtitleEvent` rich runs, placement, bitmaps) and `subtitleFonts` registration.
   - iOS `smb://` routing unified onto `PrefetchProxy` (`SMBPrefetchByteSource` backed by MIT `SMBClient`) instead of `libsmbclient`.
   - Media probe & thumbnail extraction (`VPlayerMediaProbeProvider`, `VPlayerVideoThumbnailExtractor`) with `ByteSource` adapter for `smb://`, `ftp://`, `sftp://`, and `NetworkConfiguration` headers for HTTP(S).
-  - Scrubbing preview (`ScrubPreviewLane` on iOS and `ScrubPreviewSession` on macOS) using `VPlayer.ScrubPreviewSession` with hardware-first decode and software fallback.
+  - macOS scrubbing preview (`MacScrubPreviewLane`) using `VPlayer.ScrubPreviewSession`. iOS scrubs seek the playing engine instead of opening a second preview session (`../completed/2026-12-01-ios-scrub-in-player.md`).
   - Unencrypted local BDMV / `.mpls` playback via `VPlayer.open(segments:)`.
 - **Confirmed VPlayer Boundaries:**
   - `.iso` disc images: show explicit unsupported notice on both iOS and macOS (pure-Swift UDF reader remains deferred in [`2026-11-30-iso-disc-and-hls-boundary.md`](2026-11-30-iso-disc-and-hls-boundary.md)).

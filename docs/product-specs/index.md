@@ -4,7 +4,7 @@ This folder contains current user-visible behavior and acceptance targets. It do
 
 ## Active Specifications
 
-- [`ios-player-controls.md`](ios-player-controls.md): iOS Liquid Glass player chrome (`17` / `18` split islands, floating `20×20` lens-bead scrubber, `144×82` seek-preview card, `42pt` vertical gesture HUD, `272pt` `ViewThatFits` tracks/quality/speed popover), skip-intro markers plus local memory, and AirPlay route limits
+- [`ios-player-controls.md`](ios-player-controls.md): iOS Liquid Glass player chrome (`17` / `18` split islands, floating `20×20` lens-bead scrubber, in-picture scrub seek, `42pt` vertical gesture HUD, `272pt` `ViewThatFits` tracks/quality/speed popover), skip-intro markers plus local memory, and AirPlay route limits
 - [`playback-performance.md`](playback-performance.md): iOS and macOS playback performance matrix, local Debug diagnostics, lifecycle and cleanup requirements, and evidence-based AVFoundation / KSPlayer routing acceptance
 - [`media-detail-metadata.md`](media-detail-metadata.md): iOS and macOS detail pages render base catalog fields immediately, progressively publish cached/detail/season/collection/episode results (including multi-backdrop lists, cast roles, episode watched/progress state, and stream specs) to component-scoped state, and keep artwork caching outside the metadata critical path
 - [`ios-subtitles-and-appearance.md`](ios-subtitles-and-appearance.md): iOS live subtitle-style previews and rendering semantics, continuous-parallax MediaDetail Liquid Glass actions with backdrop carousel and `MEDIA SPECIFICATIONS`, and Follow System / Day / Night appearance

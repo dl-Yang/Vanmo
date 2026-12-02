@@ -4,6 +4,12 @@ import Combine
 import SwiftData
 import VanmoCore
 
+private enum InteractiveScrubPhase {
+    case idle
+    case tracking
+    case finishing
+}
+
 @MainActor
 final class PlayerViewModel: ObservableObject {
     @AppStorage("subtitle.autoLoad") private var subtitleAutoLoad = true
@@ -50,8 +56,6 @@ final class PlayerViewModel: ObservableObject {
     @Published var seekOverlay: TimeInterval?
     @Published var isRateBoosting = false
     @Published var seekPreviewActive = false
-    @Published var seekPreviewForward = true
-    @Published var seekPreviewImage: UIImage?
     @Published var scrubTargetTime: TimeInterval?
     @Published var videoQuality = PlaybackPreferences.videoQuality
     @Published var introWindow: IntroSkipWindow?
@@ -81,17 +85,20 @@ final class PlayerViewModel: ObservableObject {
     private var externalSubtitleCueTask: Task<Void, Never>?
     private var mediaGeneration: UInt64 = 0
     private var seekRequestGeneration: UInt64 = 0
+    /// 与 `seekRequestGeneration` 对齐后才采纳引擎时间，避免被取消的 seek 把进度写回去。
+    private var clockGateGeneration: UInt64 = 0
     private var activeExternalSubtitleID: Int?
     private var activeEngineExternalSubtitleID: Int?
     private var externalSubtitleTracks: [SubtitleTrackInfo] = []
     private var discChapters: [Chapter] = []
     private var discSegments: [VPlayerSegmentInput] = []
     private var seekBaseTime: TimeInterval?
-    private var seekPreviewTask: Task<Void, Never>?
-    private var seekPreviewRequestedTime: TimeInterval?
-    private var previewWarmTask: Task<Void, Never>?
-    private var previewWarmDuration: TimeInterval = 0
-    private let scrubPreviewLane = ScrubPreviewLane()
+    private var interactiveScrubPhase: InteractiveScrubPhase = .idle
+    private var interactiveScrubTask: Task<Void, Never>?
+    private var interactiveScrubTarget: TimeInterval = 0
+    private var interactiveScrubSeekedTo: TimeInterval?
+    private var resumeAfterInteractiveScrub = false
+    private var scrubLoopGeneration: UInt64 = 0
     private var directPlaybackURL: URL?
     private var activePlaybackURL: URL?
     private var playbackTimeOrigin: TimeInterval = 0
@@ -108,7 +115,6 @@ final class PlayerViewModel: ObservableObject {
     /// Audio-only media, an undecodable video track, or a flushed video view never reports a frame.
     private static let qualityHoldTimeout: CFAbsoluteTime = 3
     private var qualitySwitchTask: Task<Void, Never>?
-    private var previewLaneURL: URL?
     private var previewLaneHeaders: [String: String] = [:]
     private var previewLaneHeaderProvider: (@Sendable () async -> [String: String])?
     private var introMarkerTask: Task<Void, Never>?
@@ -288,7 +294,11 @@ final class PlayerViewModel: ObservableObject {
             .map { $0.seconds }
             .filter { $0.isFinite && !$0.isNaN }
             .sink { [weak self] time in
-                guard let self else { return }
+                guard let self, !self.seekPreviewActive else { return }
+                if self.clockGateGeneration != self.seekRequestGeneration {
+                    guard abs(time + self.playbackTimeOrigin - self.currentTime) < 1.5 else { return }
+                    self.clockGateGeneration = self.seekRequestGeneration
+                }
                 if let frozen = self.qualityClockFrozenAt {
                     self.currentTime = frozen
                     return
@@ -333,7 +343,6 @@ final class PlayerViewModel: ObservableObject {
                     self.programDuration = dur
                 }
                 self.publishNowPlaying(force: true)
-                self.startSeekPreviewWarmupIfNeeded()
                 self.notePrefetchPlayheadIfNeeded(time: self.currentTime, force: true)
             }
             .store(in: &engineCancellables)
@@ -475,17 +484,10 @@ final class PlayerViewModel: ObservableObject {
         externalSubtitleCueTask = nil
         introMarkerTask?.cancel()
         introMarkerTask = nil
-        seekPreviewTask?.cancel()
-        seekPreviewTask = nil
-        seekPreviewRequestedTime = nil
-        previewWarmTask?.cancel()
-        previewWarmTask = nil
-        previewWarmDuration = 0
-        scrubPreviewLane.close()
+        cancelInteractiveScrub()
         qualitySwitchTask?.cancel()
         qualitySwitchTask = nil
         qualityReloadID &+= 1
-        previewLaneURL = nil
         previewLaneHeaders = [:]
         previewLaneHeaderProvider = nil
         mediaGeneration &+= 1
@@ -514,19 +516,14 @@ final class PlayerViewModel: ObservableObject {
         externalSubtitleCueTask = nil
         introMarkerTask?.cancel()
         introMarkerTask = nil
-        seekPreviewTask?.cancel()
-        seekPreviewTask = nil
-        seekPreviewRequestedTime = nil
-        previewWarmTask?.cancel()
-        previewWarmTask = nil
-        previewWarmDuration = 0
-        scrubPreviewLane.close()
+        cancelInteractiveScrub()
         qualitySwitchTask?.cancel()
         qualitySwitchTask = nil
         qualityReloadID &+= 1
         let loadReloadID = qualityReloadID
         mediaGeneration &+= 1
         seekRequestGeneration &+= 1
+        clockGateGeneration = seekRequestGeneration
         didStopPlaybackResources = false
         let generation = mediaGeneration
         try await unregisterPrefetchIfNeeded()
@@ -554,7 +551,6 @@ final class PlayerViewModel: ObservableObject {
             duration = item.duration
         }
         let headerProvider = cloudDriveStreamingHeaderProvider()
-        previewLaneURL = playbackURL
         previewLaneHeaderProvider = headerProvider
         let loadURL: URL
         var loadHeaders: [String: String] = [:]
@@ -633,7 +629,7 @@ final class PlayerViewModel: ObservableObject {
             if error is CancellationError { throw error }
             guard loadURL != playbackURL else { throw error }
             failedTranscodeURL = loadURL
-            VanmoLogger.player.error("[PlayerVM] transcode open failed, falling back to direct url=\(playbackURL.safePlaybackLogDescription, privacy: .public)")
+            VanmoLogger.player.error("[PlayerVM] transcode open failed, falling back to direct url=\(playbackURL.safePlaybackLogDescription, privacy: .public) error=\(String(describing: error), privacy: .public)")
 #if DEBUG
             let nsError = error as NSError
             VanmoLogger.player.info("[Debug][Player] event=videoQualityResult result=fallbackDirect domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public) path=\(playbackURL.safePlaybackLogDescription, privacy: .public)")
@@ -669,7 +665,6 @@ final class PlayerViewModel: ObservableObject {
         armQualityClockCorrection()
         VanmoLogger.player.info("[PlayerVM] engine.load() succeeded, state: \(String(describing: self.playbackState))")
         previewLaneHeaders = loadHeaders
-        configureSeekPreviewSource(originalURL: originalURL, headers: loadHeaders)
         audioTracks = await engine.availableAudioTracks()
         let embeddedSubtitleTracks = await engine.availableSubtitleTracks()
         guard generation == mediaGeneration else { return }
@@ -920,14 +915,43 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
-        let limit = programDuration > 0 ? programDuration : duration
-        let clampedTime = max(0, min(time, limit > 0 ? limit : time))
+        let clampedTime = clampedPlaybackTime(time)
+        currentTime = clampedTime
+        seekTime = clampedTime
+        seekRequestGeneration &+= 1
+        cancelInteractiveScrub()
+        let generation = seekRequestGeneration
+        let itemGeneration = mediaGeneration
+        Task { [weak self] in
+            await self?.completeEngineSeek(
+                to: clampedTime,
+                resumePlayback: false,
+                seekGeneration: generation,
+                itemGeneration: itemGeneration
+            )
+        }
+    }
+
+    /// 按钮跳转和拖动松手共用。转码回退仍只在这里判断，拖动过程中不重开播放列表。
+    private func completeEngineSeek(
+        to clampedTime: TimeInterval,
+        resumePlayback: Bool,
+        seekGeneration: UInt64? = nil,
+        itemGeneration: UInt64? = nil,
+        performEngineSeek: Bool = true
+    ) async {
         nowPlayingHeldElapsed = clampedTime
         nowPlayingHoldUntil = CFAbsoluteTimeGetCurrent() + 3
         publishNowPlaying(force: true)
-        seekRequestGeneration &+= 1
-        let seekGeneration = seekRequestGeneration
-        let itemGeneration = mediaGeneration
+        let activeSeekGeneration: UInt64
+        if let seekGeneration {
+            activeSeekGeneration = seekGeneration
+        } else {
+            seekRequestGeneration &+= 1
+            activeSeekGeneration = seekRequestGeneration
+        }
+        let activeItemGeneration = itemGeneration ?? mediaGeneration
+        guard activeSeekGeneration == seekRequestGeneration else { return }
         if shouldReopenTranscode(at: clampedTime) {
             let from = currentTime
             qualityClockFrozenAt = clampedTime
@@ -936,38 +960,61 @@ final class PlayerViewModel: ObservableObject {
             qualityReloadID &+= 1
             let reloadID = qualityReloadID
             qualitySwitchTask?.cancel()
-            qualitySwitchTask = Task { [weak self] in
-                guard let self else { return }
 #if DEBUG
-                VanmoLogger.player.info("[Debug][Player] event=videoQualitySeek mode=reopen time=\(clampedTime, privacy: .public) from=\(from, privacy: .public) hold=\(clampedTime, privacy: .public)")
+            VanmoLogger.player.info("[Debug][Player] event=videoQualitySeek mode=reopen time=\(clampedTime, privacy: .public) from=\(from, privacy: .public) hold=\(clampedTime, privacy: .public)")
 #endif
-                guard !Task.isCancelled, reloadID == self.qualityReloadID else { return }
-                let opened = await self.reopenTranscodedPlayback(
-                    at: clampedTime,
-                    generation: itemGeneration,
-                    reloadID: reloadID
-                )
-                if !opened {
-                    await self.recoverAbandonedQualityReload(generation: itemGeneration, reloadID: reloadID)
+            guard !Task.isCancelled, reloadID == qualityReloadID else { return }
+            let opened = await reopenTranscodedPlayback(
+                at: clampedTime,
+                generation: activeItemGeneration,
+                reloadID: reloadID
+            )
+            guard seekRequestGeneration == activeSeekGeneration,
+                  mediaGeneration == activeItemGeneration else {
+                if interactiveScrubPhase == .tracking {
+                    engine.pause()
                 }
+                return
+            }
+            if !opened {
+                await recoverAbandonedQualityReload(
+                    generation: activeItemGeneration,
+                    reloadID: reloadID,
+                    resumePlayback: resumePlayback
+                )
+            } else if !resumePlayback {
+                engine.pause()
+            }
+            if seekRequestGeneration == activeSeekGeneration {
+                clockGateGeneration = activeSeekGeneration
             }
             return
         }
-        Task { [weak self] in
-            guard let self else { return }
-            let engineTime = max(0, clampedTime - playbackTimeOrigin)
+        let engineTime = max(0, clampedTime - playbackTimeOrigin)
+        currentTime = clampedTime
+        seekTime = clampedTime
+        if performEngineSeek {
             await engine.seek(to: CMTime(seconds: engineTime, preferredTimescale: 600))
-            guard seekRequestGeneration == seekGeneration,
-                  mediaGeneration == itemGeneration else { return }
-            let isPaused = playbackState == .paused || playbackState == .ended
-            await playbackSession?.progress(
-                position: clampedTime,
-                isPaused: isPaused,
-                event: .seek,
-                force: true
-            )
-            publishNowPlaying(force: true)
         }
+        guard seekRequestGeneration == activeSeekGeneration,
+              mediaGeneration == activeItemGeneration else {
+            if interactiveScrubPhase == .tracking {
+                engine.pause()
+            }
+            return
+        }
+        if resumePlayback {
+            engine.play()
+        }
+        clockGateGeneration = activeSeekGeneration
+        let isPaused = !resumePlayback && (playbackState == .paused || playbackState == .ended)
+        await playbackSession?.progress(
+            position: clampedTime,
+            isPaused: isPaused,
+            event: .seek,
+            force: true
+        )
+        publishNowPlaying(force: true)
     }
 
     func skipForward(_ seconds: TimeInterval = 15) {
@@ -1413,7 +1460,11 @@ final class PlayerViewModel: ObservableObject {
 
     /// 最新的清晰度或 seek 重开请求没有打开新地址就结束时，被它取代的旧 reload 留下的冻结时钟、
     /// 遮罩和暂停或换掉的引擎没人收尾；按旧 reload 做到哪一步来恢复当前地址。
-    private func recoverAbandonedQualityReload(generation: UInt64, reloadID: UInt64) async {
+    private func recoverAbandonedQualityReload(
+        generation: UInt64,
+        reloadID: UInt64,
+        resumePlayback: Bool = true
+    ) async {
         guard generation == mediaGeneration, reloadID == qualityReloadID, !Task.isCancelled else { return }
         let effect = qualityReloadEngineEffect
         // 只剩成功 reload 等首帧的遮罩时交给帧回调清除。
@@ -1426,7 +1477,9 @@ final class PlayerViewModel: ObservableObject {
         case .none:
             break
         case .paused:
-            engine.play()
+            if resumePlayback {
+                engine.play()
+            }
         case .replaced:
             guard engine.state != .playing, let activePlaybackURL else { return }
             qualityClockMode = playbackTimeOrigin > 0.5 ? .pending : .direct
@@ -1436,6 +1489,9 @@ final class PlayerViewModel: ObservableObject {
                 generation: generation,
                 reloadID: reloadID
             )
+            if !resumePlayback {
+                engine.pause()
+            }
         }
     }
 
@@ -1645,18 +1701,17 @@ final class PlayerViewModel: ObservableObject {
 
     func updateScrubTarget(_ fraction: Double?) {
         guard let fraction, duration > 0 else {
-            seekPreviewActive = false
-            seekPreviewRequestedTime = nil
-            seekPreviewImage = nil
-            scrubTargetTime = nil
+            commitSeekGesture()
             return
         }
-        let time = max(0, min(duration, fraction * duration))
-        scrubTargetTime = time
-        seekTime = time
-        seekPreviewForward = time >= currentTime
-        seekPreviewActive = true
-        requestSeekPreview(at: time)
+        updateInteractiveScrub(to: fraction * duration)
+    }
+
+    /// 进度条松手。分数是松手位置，避免最后一次拖动采样和松手位置差一截。
+    func commitScrub(toFraction fraction: Double) {
+        guard duration > 0 else { return }
+        updateInteractiveScrub(to: fraction * duration)
+        commitSeekGesture()
     }
 
     func skipIntro() {
@@ -2509,7 +2564,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Controls Visibility
 
     func toggleControls() {
-        guard !isSeeking else { return }
+        guard !isSeeking, !seekPreviewActive else { return }
         withAnimation(.easeInOut(duration: 0.25)) {
             controlsVisible.toggle()
         }
@@ -2529,7 +2584,7 @@ final class PlayerViewModel: ObservableObject {
         hideControlsTask?.cancel()
         hideControlsTask = Task {
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, playbackState == .playing, !isSeeking else { return }
+            guard !Task.isCancelled, playbackState == .playing, !isSeeking, !seekPreviewActive else { return }
             withAnimation(.easeOut(duration: 0.3)) {
                 controlsVisible = false
             }
@@ -2555,122 +2610,121 @@ final class PlayerViewModel: ObservableObject {
 
     /// 横向拖动调整进度。`delta` 为相对拖动起点的累计偏移秒数。
     func handleSeekGesture(_ delta: TimeInterval) {
-        guard duration > 0 else { return }
+        guard duration > 0, interactiveScrubPhase != .finishing else { return }
         if seekBaseTime == nil {
             seekBaseTime = currentTime
-            seekPreviewActive = true
         }
         let base = seekBaseTime ?? currentTime
-        let target = max(0, min(base + delta, duration))
-        seekTime = target
-        seekPreviewForward = target >= base
-        requestSeekPreview(at: target)
+        updateInteractiveScrub(to: base + delta)
     }
 
     func commitSeekGesture() {
-        guard seekPreviewActive else { return }
-        seek(to: seekTime)
+        guard interactiveScrubPhase == .tracking else { return }
+        interactiveScrubPhase = .finishing
+        seekBaseTime = nil
+        ensureInteractiveScrubLoop()
+    }
+
+    private func clampedPlaybackTime(_ time: TimeInterval) -> TimeInterval {
+        let limit = programDuration > 0 ? programDuration : duration
+        return max(0, min(time, limit > 0 ? limit : time))
+    }
+
+    private func cancelInteractiveScrub() {
+        scrubLoopGeneration &+= 1
+        interactiveScrubPhase = .idle
+        interactiveScrubSeekedTo = nil
+        resumeAfterInteractiveScrub = false
         seekBaseTime = nil
         seekPreviewActive = false
-        seekPreviewRequestedTime = nil
-        seekPreviewImage = nil
-        showControlsBriefly()
+        scrubTargetTime = nil
     }
 
-    /// VPlayer 拖动预览走 `scrubPreviewLane`（`ScrubPreviewSession`），从不读引擎的预览缓存。AVPlayer 播 HLS 转码时也走它：
-    /// `AVAssetImageGenerator` 取不到 HLS 的帧，预览路读的是原始源，与播放引擎无关。
-    private var usesScrubPreviewLane: Bool {
-        guard let previewLaneURL else { return false }
-        if engine is VPlayerEngine { return discSegments.isEmpty }
-        // 源本身就是播放列表时，第二路打开它会在服务端再起一路转码。
-        guard !Self.isTranscodePlaylist(previewLaneURL) else { return false }
-        return activePlaybackURL.map(Self.isTranscodePlaylist) ?? false
-    }
-
-    private func requestSeekPreview(at time: TimeInterval) {
-        if usesScrubPreviewLane, let originalURL = previewLaneURL {
-            scrubPreviewLane.onFrame = { [weak self] image in
-                self?.seekPreviewImage = image
+    /// 手指移动时立刻改时间和进度。画面 seek 串行执行，只落到最新位置。
+    private func updateInteractiveScrub(to time: TimeInterval) {
+        guard duration > 0 else { return }
+        let clamped = clampedPlaybackTime(time)
+        if interactiveScrubPhase == .finishing {
+            seekRequestGeneration &+= 1
+            interactiveScrubPhase = .tracking
+        }
+        if interactiveScrubPhase == .idle {
+            interactiveScrubPhase = .tracking
+            seekPreviewActive = true
+            controlsVisible = true
+            hideControlsTask?.cancel()
+            resumeAfterInteractiveScrub = playbackState == .playing || playbackState == .buffering
+            if resumeAfterInteractiveScrub {
+                engine.pause()
             }
-            scrubPreviewLane.request(
-                at: time,
-                originalURL: originalURL,
-                headers: previewLaneHeaders,
-                headerProvider: previewLaneHeaderProvider,
-                sharedProxyURL: prefetchProxyURL
-            )
-            return
+            ensureInteractiveScrubLoop()
         }
+        guard interactiveScrubPhase == .tracking else { return }
+        seekTime = clamped
+        scrubTargetTime = clamped
+        interactiveScrubTarget = clamped
+        nowPlayingHeldElapsed = clamped
+        nowPlayingHoldUntil = CFAbsoluteTimeGetCurrent() + 30
+        publishNowPlaying(force: false)
+        notePrefetchPlayheadIfNeeded(time: clamped)
+        updateExternalSubtitle(at: clamped)
+    }
 
-        seekPreviewRequestedTime = time
-        if let cached = (engine as? SeekPreviewProviding)?.cachedPreview(at: time) {
-            seekPreviewImage = cached
-        }
-        if seekPreviewTask != nil {
-            (engine as? SeekPreviewProviding)?.cancelPreviewGeneration()
-            return
-        }
-        seekPreviewTask = Task { [weak self] in
-            await self?.runSeekPreviewLoop()
+    private func ensureInteractiveScrubLoop() {
+        guard interactiveScrubTask == nil else { return }
+        scrubLoopGeneration &+= 1
+        let token = scrubLoopGeneration
+        let generation = mediaGeneration
+        interactiveScrubTask = Task { [weak self] in
+            await self?.runInteractiveScrubLoop(generation: generation, token: token)
         }
     }
 
-    private func startSeekPreviewWarmupIfNeeded() {
-        guard duration > 1, abs(duration - previewWarmDuration) > 0.5 else { return }
-        guard engine is SeekPreviewProviding else { return }
-        if usesScrubPreviewLane {
-#if DEBUG
-            VanmoLogger.player.info("[Debug][Player] event=previewWarmSkip reason=previewLane")
-#endif
-            previewWarmDuration = duration
-            return
+    private func runInteractiveScrubLoop(generation: UInt64, token: UInt64) async {
+        let task = interactiveScrubTask
+        defer {
+            if interactiveScrubTask == task {
+                interactiveScrubTask = nil
+            }
         }
-        previewWarmDuration = duration
-        previewWarmTask?.cancel()
-        let warmDuration = duration
-        previewWarmTask = Task { [weak self] in
-            var time: TimeInterval = 0
-            var failures = 0
-            while time < warmDuration, !Task.isCancelled {
-                guard let self else { return }
-                if self.seekPreviewRequestedTime != nil {
-                    try? await Task.sleep(for: .milliseconds(200))
+        while generation == mediaGeneration, token == scrubLoopGeneration, !Task.isCancelled {
+            switch interactiveScrubPhase {
+            case .idle:
+                return
+            case .tracking:
+                let target = interactiveScrubTarget
+                if let seeked = interactiveScrubSeekedTo, abs(seeked - target) < 0.25 {
+                    try? await Task.sleep(for: .milliseconds(40))
                     continue
                 }
-                let provider = self.engine as? SeekPreviewProviding
-                if provider?.hasExactCachedPreview(at: time) != true {
-                    _ = await provider?.previewFrame(at: time, maxPixelSize: 160)
-                    if self.seekPreviewRequestedTime != nil {
-                        continue
-                    }
-                    if provider?.hasExactCachedPreview(at: time) == true {
-                        failures = 0
-                    } else {
-                        failures += 1
-                        if failures >= 3 { return }
-                    }
+                interactiveScrubSeekedTo = target
+                let engineTime = max(0, target - playbackTimeOrigin)
+                await engine.seek(to: CMTime(seconds: engineTime, preferredTimescale: 600))
+            case .finishing:
+                let target = interactiveScrubTarget
+                // 松手时如果上一跳已经对准最终位置，不再补一次网络 seek。
+                let alreadyLanded = interactiveScrubSeekedTo.map { abs($0 - target) < 0.25 } ?? false
+                await completeEngineSeek(
+                    to: target,
+                    resumePlayback: resumeAfterInteractiveScrub,
+                    performEngineSeek: !alreadyLanded || shouldReopenTranscode(at: target)
+                )
+                guard token == scrubLoopGeneration else { return }
+                if interactiveScrubPhase == .tracking {
+                    continue
                 }
-                time += 6
+                resumeAfterInteractiveScrub = false
+                interactiveScrubSeekedTo = nil
+                interactiveScrubPhase = .idle
+                seekPreviewActive = false
+                scrubTargetTime = nil
+                seekBaseTime = nil
+                if controlsVisible {
+                    scheduleHideControls()
+                }
+                return
             }
         }
-    }
-
-    private func runSeekPreviewLoop() async {
-        defer { seekPreviewTask = nil }
-        while let time = seekPreviewRequestedTime {
-            seekPreviewRequestedTime = nil
-            let image = await (engine as? SeekPreviewProviding)?
-                .previewFrame(at: time, maxPixelSize: 240)
-            guard !Task.isCancelled else { return }
-            if let image {
-                seekPreviewImage = image
-            }
-        }
-    }
-
-    private func configureSeekPreviewSource(originalURL: URL, headers: [String: String]) {
-        _ = originalURL
-        _ = headers
     }
 
     /// 整体长按时将播放速度提升至最高倍速，松手恢复。
@@ -2750,7 +2804,7 @@ final class PlayerViewModel: ObservableObject {
 
     var progress: Double {
         guard duration > 0 else { return 0 }
-        return currentTime / duration
+        return displayTime / duration
     }
 
     private func saveProgress() {

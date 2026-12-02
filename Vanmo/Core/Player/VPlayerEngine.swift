@@ -555,7 +555,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             stateSubject.send(.ended)
         case .failed(let error):
             latestErrorMessage = error.localizedDescription
-            VanmoLogger.player.error("[VPlayerEngine] playback failed: \(error.localizedDescription, privacy: .public)")
+            VanmoLogger.player.error("[VPlayerEngine] playback failed: \(String(describing: error), privacy: .public)")
             stateSubject.send(.error(error.localizedDescription))
         case .decodeFallback(let codec):
             VanmoLogger.player.info("[VPlayerEngine] hardware->software decode fallback codec=\(codec, privacy: .public)")
@@ -687,13 +687,16 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     ) -> NetworkConfiguration {
         let isPlaylist = PrefetchConfig.isPlaylist(url)
         let isLocalhostProxy = PrefetchConfig.isProxyURL(url)
-        let reconnect = isLocalhostProxy
-            ? ReconnectPolicy.disabled
-            : ReconnectPolicy(isEnabled: true, maxRetries: 3, maxDelaySeconds: 4)
+        // 本地代理每个响应都是 Connection: close。长连接会在探测 seek 时撞上已关闭的套接字。
+        let reconnect = ReconnectPolicy(
+            isEnabled: true,
+            maxRetries: isLocalhostProxy ? 2 : 3,
+            maxDelaySeconds: isLocalhostProxy ? 1 : 4
+        )
         return NetworkConfiguration(
             headers: headers,
             timeoutSeconds: 15,
-            persistentConnection: true,
+            persistentConnection: !isLocalhostProxy,
             isSeekable: !isLiveStream,
             reconnect: reconnect,
             allowsAdaptivePlaylists: isPlaylist

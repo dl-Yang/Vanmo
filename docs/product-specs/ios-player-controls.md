@@ -6,9 +6,9 @@
 
 ## Seek Preview
 
-Dragging the progress bar and a horizontal scrub on the video surface use the same center card: a compressed preview frame and the target time. The progress bar itself does not draw a preview. Live streams hide both the progress bar and seek preview. Preview frames are reduced (about 160–200 pt wide) and are not source quality.
+Dragging the progress bar and a horizontal scrub on the video surface seek the playing engine. The picture already on screen is the preview: there is no thumbnail card and no second player. The progress thumb and the current-time label follow the finger immediately. Live streams hide the progress bar and ignore horizontal scrubbing.
 
-KSPlayer scrubbing keeps the playing picture running. The first drag starts a second muted KSPlayer that only keyframe-seeks, and uses Emby trickplay images when the server provides them. When playback already uses a prefetch proxy, the preview player opens that same localhost token. Progressive Emby, Jellyfin, and Plex playback registers that proxy; their HLS transcode playlists stay on the original URL. Closing playback shuts down the preview player and does not unregister the shared playback token. When a quality switch replaces or drops that token, the next scrub reopens the preview player. An Emby, Jellyfin, or Plex transcode playing on AVPlayer previews through the same second KSPlayer on the original file, unless the original is itself a playlist. Other AVPlayer playback keeps `AVAssetImageGenerator`. Neither preview pauses or seeks the playing picture.
+The gesture pauses playback when it was playing or buffering, then seeks that same engine. Seeks coalesce to the latest finger position. Releasing seeks to the final time, reports progress once, and resumes only if the gesture began during playback or buffering. A scrub does not register another prefetch session. Emby or Jellyfin transcode reopen still runs on release when the existing backward-seek rule matches, not on every drag sample.
 
 The progress-bar gray span (`rgba(244,239,230,0.26)`) is locally cached media, not a loading percentage; the played portion is amber (`#FFB547`) on a `5pt` glass track with a `20×20` liquid glass lens-bead thumb housing `CatPawDot`. Loading chrome appears for every playback state other than playing and paused, including idle, loading, and buffering, and also while playback reports playing but the playhead has not moved for about 1.2 seconds. The play button inside the `30×30` pause pill becomes a spinning amber arc, and a glowing white dash travels clockwise along the inside of the screen edge above the controls, entering through the top-left corner each time loading chrome appears. With Reduce Motion the dash rests still across the top-left corner. The dash stays visible when the controls are hidden and disappears when playback or pause resumes. Vertical brightness (left half) and volume (right half) swipe gestures display `42pt` `VerticalGestureHUD` liquid glass side capsules with `.allowsHitTesting(false)` so gesture taps pass through. iPhone playback is presented after the scene is landscape.
 
@@ -16,7 +16,7 @@ A seek while paused, including Skip Intro and the 15-second buttons, stays pause
 
 Preview generation must not open a second libavformat context for SMB, FTP, or SFTP while that file is already playing.
 
-While the user is scrubbing, the bottom current-time label follows the target time. Controls do not auto-hide or toggle away while the progress bar is held, so releasing it seeks to the target. (macOS: dragging the progress bar or the volume slider does not move the player window.)
+While the user is scrubbing, the progress bar and the bottom current-time label follow the target time. Controls stay visible and do not auto-hide or toggle away until the finger lifts. (macOS: dragging the progress bar or the volume slider does not move the player window. macOS still uses its hover thumbnail card.)
 
 KSPlayer on iOS does not pin its display link to the source frame rate, so idle playback keeps the source frame rate without growing audio-video drift.
 
