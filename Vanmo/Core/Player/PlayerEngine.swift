@@ -460,6 +460,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         if let startPosition {
             VanmoLogger.player.info("[AVEngine] seeking to start position: \(startPosition.seconds)s")
             await player.seek(to: startPosition, toleranceBefore: .zero, toleranceAfter: .zero)
+            currentTimeSubject.send(startPosition)
         }
 
         VanmoLogger.player.info("[AVEngine] waiting for playerItem to become ready...")

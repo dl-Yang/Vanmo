@@ -346,7 +346,7 @@ public final class EmbyService: MediaServerService, MediaSearchProviding {
             )!
             var queryItems: [URLQueryItem] = [
                 URLQueryItem(name: "Recursive", value: "true"),
-                URLQueryItem(name: "Fields", value: "Overview,Genres,People,ProductionYear,ProviderIds,OriginalTitle,RunTimeTicks,MediaSources,MediaStreams,OfficialRating,ProductionLocations,DateLastSaved,SeriesName,SeriesId,ParentIndexNumber,IndexNumber"),
+                URLQueryItem(name: "Fields", value: "Overview,Genres,People,ProductionYear,ProviderIds,OriginalTitle,RunTimeTicks,MediaSources,MediaStreams,OfficialRating,ProductionLocations,DateLastSaved,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,UserData"),
                 URLQueryItem(name: "SortBy", value: "SortName"),
                 URLQueryItem(name: "SortOrder", value: "Ascending"),
                 URLQueryItem(name: "StartIndex", value: String(startIndex)),
@@ -1093,7 +1093,8 @@ fileprivate enum EmbyItemMapper {
             dateCreated: item.dateCreated,
             lastPlayedAt: resolvedLastPlayedAt,
             lastPlaybackPosition: lastPlaybackPosition,
-            isFavoriteOnServer: item.userData?.isFavorite ?? false
+            isFavoriteOnServer: item.userData?.isFavorite ?? false,
+            isWatchedOnServer: item.userData?.played ?? false
         )
     }
 
@@ -1573,6 +1574,28 @@ public enum EmbyConnectionHelper {
             type: connection.type,
             apiPrefix: connection.type == .jellyfin ? "" : "emby/"
         )
+
+        if shouldTryStoredSession(type: connection.type, config: connection.config),
+           let token = EmbyCredentialStore.token,
+           let userId = EmbyCredentialStore.userId {
+            service.restoreSession(config: connection.config, token: token, userId: userId)
+            do {
+                try await service.validateSession()
+                VanmoLogger.network.info("[\(connection.type.displayName)] Reused stored session for snapshot")
+                return service
+            } catch let error as NetworkError {
+                await service.disconnect()
+                if case .authenticationFailed = error {
+                    VanmoLogger.network.info("[\(connection.type.displayName)] Stored session expired for snapshot, fallback to re-auth")
+                } else {
+                    throw error
+                }
+            } catch {
+                await service.disconnect()
+                throw error
+            }
+        }
+
         try await service.connect(config: connection.config)
         return service
     }
@@ -1618,11 +1641,18 @@ public enum EmbyConnectionHelper {
         connection: SavedConnection,
         config: ConnectionConfig
     ) -> Bool {
+        shouldTryStoredSession(type: connection.type, config: config)
+    }
+
+    private static func shouldTryStoredSession(
+        type: ConnectionType,
+        config: ConnectionConfig
+    ) -> Bool {
         guard let storedBaseURL = EmbyCredentialStore.baseURL else {
             return false
         }
 
-        let expectedPrefix = connection.type == .jellyfin ? "" : "emby/"
+        let expectedPrefix = type == .jellyfin ? "" : "emby/"
         guard EmbyCredentialStore.apiPrefix == expectedPrefix else {
             return false
         }
@@ -1811,7 +1841,7 @@ public enum EmbyChildItemsFetcher {
         )!
         components.queryItems = [
             URLQueryItem(name: "ParentId", value: parentId),
-            URLQueryItem(name: "Fields", value: "Overview,Genres,People,ProductionYear,ProviderIds,OriginalTitle,RunTimeTicks,MediaSources,MediaStreams,OfficialRating,ProductionLocations,SeriesName,SeriesId,ParentIndexNumber,IndexNumber"),
+            URLQueryItem(name: "Fields", value: "Overview,Genres,People,ProductionYear,ProviderIds,OriginalTitle,RunTimeTicks,MediaSources,MediaStreams,OfficialRating,ProductionLocations,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,UserData"),
             URLQueryItem(name: "SortBy", value: "SortName"),
             URLQueryItem(name: "SortOrder", value: "Ascending"),
             URLQueryItem(name: "api_key", value: context.token),

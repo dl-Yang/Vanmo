@@ -109,6 +109,7 @@ public struct ServerMediaItem: Sendable {
     public let lastPlayedAt: Date?
     public let lastPlaybackPosition: TimeInterval
     public let isFavoriteOnServer: Bool
+    public let isWatchedOnServer: Bool
 
     public init(
         serverId: String,
@@ -149,7 +150,8 @@ public struct ServerMediaItem: Sendable {
         dateCreated: Date? = nil,
         lastPlayedAt: Date? = nil,
         lastPlaybackPosition: TimeInterval = 0,
-        isFavoriteOnServer: Bool = false
+        isFavoriteOnServer: Bool = false,
+        isWatchedOnServer: Bool = false
     ) {
         let resolvedBackdrops: [URL]
         if !backdropURLs.isEmpty {
@@ -199,6 +201,7 @@ public struct ServerMediaItem: Sendable {
         self.lastPlayedAt = lastPlayedAt
         self.lastPlaybackPosition = lastPlaybackPosition
         self.isFavoriteOnServer = isFavoriteOnServer
+        self.isWatchedOnServer = isWatchedOnServer
     }
 }
 

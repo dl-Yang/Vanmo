@@ -183,47 +183,118 @@ public actor PrefetchProxy {
     }
 
     private nonisolated static func handleIncoming(_ connection: NWConnection) async {
-        do {
-            let headerOnly = try await readHTTPHeader(on: connection)
-            guard let parsed = HTTPProtocolHandler.parseRequest(headerOnly) else {
-                try await send(connection, HTTPProtocolHandler.build400())
-                connection.cancel()
-                return
+        final class StreamCancellationBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var task: Task<Void, Never>?
+            private var cancelled = false
+
+            func attach(_ task: Task<Void, Never>) {
+                lock.lock()
+                self.task = task
+                let shouldCancel = cancelled
+                lock.unlock()
+                if shouldCancel {
+                    task.cancel()
+                }
             }
 
-            guard parsed.method.uppercased() == "GET" else {
-                try await send(connection, HTTPProtocolHandler.build400())
-                connection.cancel()
-                return
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                let task = self.task
+                lock.unlock()
+                task?.cancel()
             }
-
-            guard let token = HTTPProtocolHandler.streamToken(from: parsed.path) else {
-                try await send(connection, HTTPProtocolHandler.build400())
-                connection.cancel()
-                return
-            }
-
-            guard let (header, body) = try await PrefetchProxy.shared.prepareResponse(
-                token: token,
-                rangeHeader: parsed.headers["range"]
-            ) else {
-                VanmoLogger.prefetch.error("[Prefetch] handleIncoming 404 session not found token=\(token.prefix(8)) path=\(parsed.path)")
-                try await send(connection, HTTPProtocolHandler.build404())
-                connection.cancel()
-                return
-            }
-
-            try await send(connection, header)
-
-            for try await chunk in body {
-                try await send(connection, chunk)
-            }
-
-            connection.cancel()
-        } catch {
-            VanmoLogger.prefetch.error("[Prefetch] handleIncoming connection ended: \(error.localizedDescription)")
-            connection.cancel()
         }
+
+        let box = StreamCancellationBox()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .cancelled, .failed:
+                box.cancel()
+            default:
+                break
+            }
+        }
+
+        let transferTask = Task<Void, Never> {
+            var disconnectWatcher: Task<Void, Never>?
+            defer {
+                disconnectWatcher?.cancel()
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+            }
+
+            do {
+                let headerOnly = try await readHTTPHeader(on: connection)
+                guard let parsed = HTTPProtocolHandler.parseRequest(headerOnly) else {
+                    try await send(connection, HTTPProtocolHandler.build400())
+                    return
+                }
+
+                guard parsed.method.uppercased() == "GET" else {
+                    try await send(connection, HTTPProtocolHandler.build400())
+                    return
+                }
+
+                guard let token = HTTPProtocolHandler.streamToken(from: parsed.path) else {
+                    try await send(connection, HTTPProtocolHandler.build400())
+                    return
+                }
+
+                guard let (header, body) = try await PrefetchProxy.shared.prepareResponse(
+                    token: token,
+                    rangeHeader: parsed.headers["range"]
+                ) else {
+                    VanmoLogger.prefetch.error("[Prefetch] handleIncoming 404 session not found token=\(token.prefix(8)) path=\(parsed.path)")
+                    try await send(connection, HTTPProtocolHandler.build404())
+                    return
+                }
+
+                try await send(connection, header)
+
+                // 客户端（FFmpeg）读取完需要的头/seek片段后会直接关闭 socket。
+                // 挂一个轻量 receive 监听对端 EOF，立刻中止还在等远端回源的 body 消费。
+                disconnectWatcher = Task {
+                    while !Task.isCancelled {
+                        do {
+                            let extra = try await receiveOnce(on: connection)
+                            if extra.isEmpty { break }
+                        } catch {
+                            break
+                        }
+                    }
+                    if !Task.isCancelled {
+                        box.cancel()
+                    }
+                }
+
+                for try await chunk in body {
+                    try Task.checkCancellation()
+                    try await send(connection, chunk)
+                }
+            } catch is CancellationError {
+                // 客户端断开或会话注销属于预期行为
+            } catch {
+                if Self.isExpectedDisconnect(error) {
+                    VanmoLogger.prefetch.debug("[Prefetch] handleIncoming connection ended: \(error.localizedDescription)")
+                } else {
+                    VanmoLogger.prefetch.error("[Prefetch] handleIncoming connection ended: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        box.attach(transferTask)
+        await transferTask.value
+    }
+
+    private nonisolated static func isExpectedDisconnect(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if case PrefetchError.connectionClosed = error { return true }
+        if let nwError = error as? NWError, case .posix(let code) = nwError {
+            return code == .ENOTCONN || code == .ECANCELED || code == .ECONNRESET || code == .EPIPE
+        }
+        return false
     }
 
     // MARK: - NW helpers

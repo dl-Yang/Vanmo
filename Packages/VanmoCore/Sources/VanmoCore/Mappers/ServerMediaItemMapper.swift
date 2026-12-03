@@ -44,6 +44,7 @@ public enum ServerMediaItemMapper {
             item.addedAt = dateCreated
         }
         item.isFavorite = serverItem.isFavoriteOnServer
+        item.isWatched = serverItem.isWatchedOnServer
         item.isProgressCloudSynced = false
         item.isFavoriteCloudSynced = false
         return item

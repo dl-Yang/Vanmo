@@ -7,7 +7,8 @@ public final class RemoteFetcher {
     /// 用于 OAuth Bearer token 网盘（如 Google Drive）：token 可能在长播放会话中过期，
     /// 每次发请求前调用以取到当前有效值，而不是像 `extraHeaders` 那样在初始化时固定。
     private let headerProvider: (() async -> [String: String])?
-    private let session: URLSession
+    private let sessionLock = NSLock()
+    private var _session: URLSession?
     private let rangeSession: URLSession
     private let rangeSessionDelegate: RangeSessionDelegate
     private let ownsSession: Bool
@@ -22,24 +23,37 @@ public final class RemoteFetcher {
         self.headerProvider = headerProvider
         let rangeDelegate = RangeSessionDelegate()
         self.rangeSessionDelegate = rangeDelegate
-        if let session {
-            self.session = session
-            self.rangeSession = URLSession(
-                configuration: .default,
-                delegate: rangeDelegate,
-                delegateQueue: nil
-            )
-            self.ownsSession = false
-        } else {
-            let createdSession = URLSession(
-                configuration: .default,
-                delegate: rangeDelegate,
-                delegateQueue: nil
-            )
-            self.session = createdSession
-            self.rangeSession = createdSession
-            self.ownsSession = true
+        let rangeConfiguration = Self.makeRangeSessionConfiguration()
+        self.rangeSession = URLSession(
+            configuration: rangeConfiguration,
+            delegate: rangeDelegate,
+            delegateQueue: nil
+        )
+        self._session = session
+        self.ownsSession = (session == nil)
+    }
+
+    private func resolveDownloadSession() -> URLSession {
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        if let existing = _session {
+            return existing
         }
+        let created = URLSession(configuration: .default)
+        _session = created
+        return created
+    }
+
+    private static func makeRangeSessionConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = max(8, PrefetchConfig.maxConcurrentFetches)
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 60
+        config.waitsForConnectivity = false
+        config.httpShouldUsePipelining = false
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return config
     }
 
     init(
@@ -58,16 +72,19 @@ public final class RemoteFetcher {
             delegate: rangeDelegate,
             delegateQueue: nil
         )
-        self.session = createdSession
+        self._session = createdSession
         self.rangeSession = createdSession
         self.ownsSession = true
     }
 
     deinit {
+        sessionLock.lock()
+        let downloadSession = _session
+        sessionLock.unlock()
         if ownsSession {
-            session.finishTasksAndInvalidate()
+            downloadSession?.finishTasksAndInvalidate()
         }
-        if rangeSession !== session {
+        if rangeSession !== downloadSession {
             rangeSession.finishTasksAndInvalidate()
         }
     }
@@ -103,6 +120,7 @@ public final class RemoteFetcher {
     public func probeTotalSize() async throws -> Int64 {
         var head = URLRequest(url: cleanURL)
         head.httpMethod = "HEAD"
+        head.timeoutInterval = 5
         await apply(to: &head)
 
         do {
@@ -188,14 +206,17 @@ public final class RemoteFetcher {
         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         await apply(to: &request)
-        return try await session.download(for: request)
+        return try await resolveDownloadSession().download(for: request)
     }
 
     func close() {
         rangeSessionDelegate.markInvalidated()
         rangeSession.invalidateAndCancel()
-        if ownsSession, rangeSession !== session {
-            session.invalidateAndCancel()
+        sessionLock.lock()
+        let downloadSession = _session
+        sessionLock.unlock()
+        if ownsSession, let downloadSession, rangeSession !== downloadSession {
+            downloadSession.invalidateAndCancel()
         }
     }
 

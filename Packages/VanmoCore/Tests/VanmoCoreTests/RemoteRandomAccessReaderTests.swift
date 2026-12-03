@@ -40,7 +40,7 @@ final class RemoteRandomAccessReaderTests: XCTestCase {
         let reader = RemoteRandomAccessReader(source: mock)
         defer { reader.close() }
 
-        let boundaryOffset = Int64(PrefetchConfig.chunkSize) - 128
+        let boundaryOffset: Int64 = 256 * 1024 - 128
         let span = try reader.read(at: boundaryOffset, count: 512)
         XCTAssertEqual(span, payload.subdata(in: Int(boundaryOffset)..<Int(boundaryOffset + 512)))
     }

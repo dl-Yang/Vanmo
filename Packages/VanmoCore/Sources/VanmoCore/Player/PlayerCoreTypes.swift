@@ -120,9 +120,13 @@ public enum PlaybackVideoQuality: String, CaseIterable, Sendable {
 }
 
 public enum PlaybackPreferences {
+    public static let resumePlaybackKey = "playback.resumePlayback"
     public static let hardwareDecodingKey = "playback.hardwareDecoding"
     public static let audioOutputModeKey = "audio.outputMode"
     public static let videoQualityKey = "playback.videoQuality"
+    public static var resumePlaybackEnabled: Bool {
+        UserDefaults.standard.object(forKey: resumePlaybackKey) as? Bool ?? true
+    }
     public static var hardwareDecodingEnabled: Bool {
         UserDefaults.standard.object(forKey: hardwareDecodingKey) as? Bool ?? true
     }

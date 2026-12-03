@@ -56,6 +56,7 @@ final class MacPlayerViewModel: ObservableObject {
     private var playbackLoadHeaders: [String: String] = [:]
     private var didCleanup = false
     private var didSaveProgress = false
+    private var hasPreparedPlayback = false
     private var playbackSession: EmbyPlaybackSession?
     private var didReportWatchedToServer = false
     private var legibleOutput: AVPlayerItemLegibleOutput?
@@ -245,14 +246,21 @@ final class MacPlayerViewModel: ObservableObject {
 
     private func replayFromBeginning() {
         if usesVPlayer {
-            Task {
-                await vplayerEngine?.seek(to: .zero)
-                vplayerEngine?.playbackRate = config.playbackRate
-                vplayerEngine?.play()
-                currentTime = 0
-                playbackState = .playing
-                isPlaying = true
-                await playbackSession?.progress(
+            seekRequestGeneration &+= 1
+            let generation = mediaGeneration
+            let seekGeneration = seekRequestGeneration
+            Task { [weak self] in
+                guard let self else { return }
+                await self.vplayerEngine?.seek(to: .zero)
+                guard !Task.isCancelled,
+                      self.mediaGeneration == generation,
+                      self.seekRequestGeneration == seekGeneration else { return }
+                self.vplayerEngine?.playbackRate = self.config.playbackRate
+                self.vplayerEngine?.play()
+                self.currentTime = 0
+                self.playbackState = .playing
+                self.isPlaying = true
+                await self.playbackSession?.progress(
                     position: 0,
                     isPaused: false,
                     event: .unpause,
@@ -595,6 +603,7 @@ final class MacPlayerViewModel: ObservableObject {
             seek(toSeconds: seekPosition)
         }
 
+        hasPreparedPlayback = true
         player.rate = config.playbackRate
         isPlaying = config.playbackRate > 0
         preparePlaybackSession()
@@ -702,6 +711,7 @@ final class MacPlayerViewModel: ObservableObject {
         try throwIfInactive()
         guard generation == mediaGeneration else { return }
 
+        hasPreparedPlayback = true
         if engine.duration.seconds > 0 {
             duration = engine.duration.seconds
         } else if item.duration > 0 {
@@ -710,7 +720,12 @@ final class MacPlayerViewModel: ObservableObject {
 
         engine.playbackRate = config.playbackRate
         engine.play()
-        currentTime = seekPosition
+        let engineSeconds = engine.player.currentTime
+        if engineSeconds.isFinite, engineSeconds > 0.1 {
+            currentTime = engineSeconds
+        } else {
+            currentTime = seekPosition
+        }
         isPlaying = true
         playbackState = .playing
         audioTracks = await engine.availableAudioTracks()
@@ -784,14 +799,11 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func resolvedStartPosition() -> TimeInterval {
-        let resumeEnabled = UserDefaults.standard.object(forKey: "playback.resumePlayback") as? Bool ?? true
-        if initialStartPosition > 0, currentEpisodeID == nil {
-            return initialStartPosition
-        }
-        if resumeEnabled, item.lastPlaybackPosition > 0 {
-            return item.lastPlaybackPosition
-        }
-        return 0
+        PlaybackProgressPersistence.resolveStartPosition(
+            for: item,
+            explicitStart: currentEpisodeID == nil ? initialStartPosition : 0,
+            in: modelContext
+        )
     }
 
     private func stopActiveEngines() {
@@ -972,6 +984,7 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func resetPlaybackMetadata() {
+        hasPreparedPlayback = false
         currentTime = 0
         duration = 0
         cacheStart = 0
@@ -1479,9 +1492,11 @@ final class MacPlayerViewModel: ObservableObject {
             preference = "off"
         }
 
-        item.subtitlePreference = preference
-        let context = modelContext ?? item.modelContext
-        try? context?.save()
+        PlaybackProgressPersistence.persistSubtitlePreference(
+            preference,
+            for: item,
+            in: modelContext
+        )
     }
 
     private func preferredSubtitleIndex(for preferredLanguage: String, tracks: [SubtitleTrackInfo]) -> Int? {
@@ -1840,27 +1855,24 @@ final class MacPlayerViewModel: ObservableObject {
     // MARK: - Progress
 
     private func saveProgress() {
-        guard !didSaveProgress, !item.isLiveStream else { return }
-        guard !item.isDeleted else { return }
+        guard !didSaveProgress, !item.isLiveStream, !item.isDeleted else { return }
+        guard let result = PlaybackProgressPersistence.persistProgress(
+            for: item,
+            position: currentTime,
+            duration: duration,
+            hasPreparedPlayback: hasPreparedPlayback,
+            in: modelContext,
+            onMarkedWatched: { [weak self] in
+                self?.reportWatchedToServerIfNeeded()
+            }
+        ) else {
+            return
+        }
         didSaveProgress = true
-
-        item.lastPlaybackPosition = currentTime
-        item.lastPlayedAt = Date()
-        if item.duration <= 0, duration > 0 {
-            item.duration = duration
-        }
-        if currentTime / max(duration, 1) > 0.9 {
-            item.isWatched = true
-            reportWatchedToServerIfNeeded()
-        }
-
-        let context = modelContext ?? item.modelContext
-        if item.isProgressCloudSynced, let context {
-            CloudSyncCoordinator.shared.markMediaProgressChanged(item, in: context)
-            try? context.save()
-            CloudSyncCoordinator.shared.requestSync(reason: "playback-progress", context: context)
-        } else {
-            try? context?.save()
+        if result.item.isProgressCloudSynced {
+            CloudSyncCoordinator.shared.markMediaProgressChanged(result.item, in: result.context)
+            try? result.context.save()
+            CloudSyncCoordinator.shared.requestSync(reason: "playback-progress", context: result.context)
         }
     }
 

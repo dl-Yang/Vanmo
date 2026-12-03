@@ -7,17 +7,32 @@ public final class KeychainManager {
     public static let shared = KeychainManager()
 
     private let service = "com.vanmo.app"
+    private let lock = NSLock()
 
     private init() {}
 
     public func save(_ data: Data, for key: String) throws {
-        var query = baseQuery(account: key)
-        SecItemDelete(query as CFDictionary)
+        lock.lock()
+        defer { lock.unlock() }
 
-        query[kSecValueData as String] = data
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let lookup = baseQuery(account: key)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        let updateStatus = SecItemUpdate(lookup as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return
+        }
+        if updateStatus != errSecItemNotFound {
+            SecItemDelete(lookup as CFDictionary)
+        }
 
-        let status = SecItemAdd(query as CFDictionary, nil)
+        var addQuery = lookup
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
+        let status = SecItemAdd(addQuery as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw KeychainError.saveFailed(status)
         }
@@ -31,6 +46,9 @@ public final class KeychainManager {
     }
 
     public func load(for key: String) throws -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+
         var query = baseQuery(account: key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -50,6 +68,9 @@ public final class KeychainManager {
     }
 
     public func delete(for key: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+
         let query = baseQuery(account: key)
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {

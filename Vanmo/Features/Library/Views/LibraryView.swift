@@ -66,6 +66,12 @@ struct LibraryView: View {
                 await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
             }
         }
+        .onChange(of: appState.isPlayerPresented) { wasPresented, isPresented in
+            guard wasPresented, !isPresented else { return }
+            Task {
+                await viewModel.refreshPlaybackProgressAfterDismiss(connections: connectionsViewModel.savedConnections)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .connectionLocalMediaWillDelete)) { notification in
             guard let connectionId = notification.object as? UUID else { return }
             viewModel.removeItems(forConnectionId: connectionId)

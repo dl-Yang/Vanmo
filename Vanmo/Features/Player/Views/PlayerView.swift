@@ -196,6 +196,12 @@ struct PlayerView: View {
                 playbackStalled = false
             }
         }
+        .onChange(of: viewModel.seekPreviewActive) { _, active in
+            if !active {
+                lastPlaybackAdvance = Date()
+                playbackStalled = false
+            }
+        }
         .task(id: viewModel.playbackState) {
             guard viewModel.playbackState == .playing else { return }
             while !Task.isCancelled {
@@ -1376,6 +1382,7 @@ private struct EdgeCometStroke: View {
             }
             strokeComet(context: &context, comet: comet, lineWidth: coreWidth, color: .white, blur: 0)
         }
+        .drawingGroup()
         .allowsHitTesting(false)
     }
 

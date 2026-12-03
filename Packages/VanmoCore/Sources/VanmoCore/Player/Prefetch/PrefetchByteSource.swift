@@ -12,9 +12,23 @@ final class HTTPPrefetchByteSource: PrefetchByteSource, @unchecked Sendable {
     let pipelineDepth = PrefetchConfig.httpPipelineDepth
 
     private let fetcher: RemoteFetcher
+    private let maxRetries: Int
 
-    init(url: URL, headerProvider: (() async -> [String: String])? = nil) {
+    init(
+        url: URL,
+        headerProvider: (() async -> [String: String])? = nil,
+        maxRetries: Int = 3
+    ) {
         self.fetcher = RemoteFetcher(originalURL: url, headerProvider: headerProvider)
+        self.maxRetries = max(0, maxRetries)
+    }
+
+    init(
+        fetcher: RemoteFetcher,
+        maxRetries: Int = 3
+    ) {
+        self.fetcher = fetcher
+        self.maxRetries = max(0, maxRetries)
     }
 
     func probeTotalSize() async throws -> Int64 {
@@ -22,17 +36,57 @@ final class HTTPPrefetchByteSource: PrefetchByteSource, @unchecked Sendable {
     }
 
     func data(forInclusiveRange range: ClosedRange<Int64>) async throws -> Data {
-        let (data, response) = try await fetcher.data(forInclusiveRange: range)
-        _ = try RemoteFetcher.validateRangeResponse(
-            data: data,
-            response: response,
-            requestedRange: range
-        )
-        return data
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                let (data, response) = try await fetcher.data(forInclusiveRange: range)
+                _ = try RemoteFetcher.validateRangeResponse(
+                    data: data,
+                    response: response,
+                    requestedRange: range
+                )
+                return data
+            } catch {
+                guard attempt < maxRetries, Self.isTransientError(error) else {
+                    throw error
+                }
+                attempt += 1
+                let baseDelayMs: Int
+                switch attempt {
+                case 1: baseDelayMs = 150
+                case 2: baseDelayMs = 400
+                default: baseDelayMs = 800
+                }
+                let jitterMs = Int.random(in: 0...150)
+                VanmoLogger.prefetch.debug("[Prefetch] retrying range \(range.lowerBound)-\(range.upperBound) attempt=\(attempt) error=\(error.localizedDescription)")
+                try await Task.sleep(for: .milliseconds(baseDelayMs + jitterMs))
+            }
+        }
     }
 
     func close() async {
         fetcher.close()
+    }
+
+    private static func isTransientError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if case PrefetchError.upstream(let code) = error {
+            return code == 429 || code == 502 || code == 503 || code == 504
+        }
+        let nsError = error as NSError
+        guard nsError.domain == NSURLErrorDomain else { return false }
+        switch nsError.code {
+        case NSURLErrorTimedOut,
+             NSURLErrorNetworkConnectionLost,
+             NSURLErrorCannotConnectToHost,
+             NSURLErrorCannotFindHost,
+             NSURLErrorDNSLookupFailed,
+             NSURLErrorResourceUnavailable:
+            return true
+        default:
+            return false
+        }
     }
 }
 

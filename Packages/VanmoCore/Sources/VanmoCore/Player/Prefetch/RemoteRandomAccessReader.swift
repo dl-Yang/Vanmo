@@ -22,7 +22,7 @@ public final class RemoteRandomAccessReader: @unchecked Sendable {
     }
 
     private let source: any PrefetchByteSource
-    private let blockSize: Int64 = Int64(PrefetchConfig.chunkSize)
+    private let blockSize: Int64 = 256 * 1024
     private let lock = NSLock()
     private let ioGate = DispatchSemaphore(value: 1)
 

@@ -3,21 +3,20 @@ import Foundation
 /// 本地 HTTP 代理预缓存配置（会话级临时缓存，退出播放即清理）。
 public enum PrefetchConfig {
     /// 单块大小（字节）
-    /// 256KB 是综合考虑：
-    /// - 单 chunk 下载耗时 ~400ms（vs 1MB 的 ~1.5-2s），首屏更快
-    /// - 4 路并发可填满 ~10Mbps 带宽
-    /// - 256K 也是 PrefetchSession 当前 yield 给 NW 的 slice 粒度，对齐
-    public static let chunkSize = 256 * 1024
+    /// 512 KiB：相对 256 KiB 将公网 Range 请求数与代理往返开销减半，
+    /// 同时单块在常规宽带下仍只需数百毫秒即可完整到达，兼顾首屏响应。
+    public static let chunkSize = 512 * 1024
 
     /// 内存中保留的最大缓存字节（超出部分 spill 到 tmp）
     public static let maxMemoryCache = 64 * 1024 * 1024
 
     /// 同时回源的最大并发数（FetchLimiter 全局上限）
-    /// 16 路：稳定阶段每 TCP ~232 KB/s × 16 ≈ 3.7 MB/s，足够覆盖 ~3.6 MB/s 视频码率。
-    public static let maxConcurrentFetches = 16
+    /// 控制在 8 路：在保留 HTTP/2 单连接安全裕量（远低于触发 -1005 的 16 路）的同时，
+    /// 允许前台播放流（4 路）与后台批量预取并行不互相阻塞。
+    public static let maxConcurrentFetches = 8
 
-    /// HTTP 默认保持已验证的 16 路吞吐。Debug 可用 4/8/16 做同源 A/B，
-    /// 在真机证据支持前不改变 Release 的高码率兼容边界。
+    /// HTTP 主读取流默认 4 路并发（512 KiB × 4 = 2 MiB 在途窗口），既能吃满带宽又避免连接重置雪崩。
+    /// Debug 仍可通过 VANMO_PREFETCH_PIPELINE_DEPTH 覆盖 4/8/16 做同源验证。
     public static var httpPipelineDepth: Int {
 #if DEBUG
         if let rawValue = ProcessInfo.processInfo.environment["VANMO_PREFETCH_PIPELINE_DEPTH"],
@@ -26,7 +25,7 @@ public enum PrefetchConfig {
             return value
         }
 #endif
-        return maxConcurrentFetches
+        return 4
     }
 
     /// 会话清理时等待片源关闭和在途读取的上限。SMB/FTP/SFTP 断连可能不响应取消。

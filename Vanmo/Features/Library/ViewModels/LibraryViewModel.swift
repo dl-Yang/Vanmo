@@ -260,6 +260,28 @@ final class LibraryViewModel: ObservableObject {
         updateLibraryEmptyState(connections: connections)
     }
 
+    /// 退出全屏播放器后立即刷新本地「继续观看」列表及首页预览缓存中的播放进度。
+    func refreshPlaybackProgressAfterDismiss(connections: [SavedConnection]) async {
+        guard let context = modelContext else { return }
+        for items in folderPreviews.values {
+            for previewItem in items {
+                PlaybackProgressPersistence.syncState(for: previewItem, in: context)
+            }
+        }
+        for items in scannedFolderPreviews.values {
+            for previewItem in items {
+                PlaybackProgressPersistence.syncState(for: previewItem, in: context)
+            }
+        }
+        do {
+            try await reloadHighlights(in: context, connections: connections)
+        } catch {
+            VanmoLogger.library.error("[LibraryHome] refresh highlights after player dismiss failed: \(error.localizedDescription)")
+        }
+        updateLibraryEmptyState(connections: connections)
+        await persistHomeCache()
+    }
+
     // MARK: - Emby Live Refresh + Persist
 
     private func refreshEmbyAndPersist(
@@ -336,6 +358,8 @@ final class LibraryViewModel: ObservableObject {
                         connection: connection,
                         service: service
                     )
+                } else {
+                    syncFolderPreviewProgress(from: liveItems, connectionId: connection.id)
                 }
             } catch {
                 firstError = firstError ?? error.localizedDescription
@@ -496,6 +520,28 @@ final class LibraryViewModel: ObservableObject {
         item.rating = cache.rating
         item.lastPlaybackPosition = cache.lastPlaybackPosition
         return item
+    }
+
+    private func syncFolderPreviewProgress(from liveItems: [ServerMediaItem], connectionId: UUID) {
+        guard !liveItems.isEmpty else { return }
+        let byServerId = Dictionary(
+            liveItems.map { ($0.serverId, $0) },
+            uniquingKeysWith: { first, second in
+                first.lastPlaybackPosition >= second.lastPlaybackPosition ? first : second
+            }
+        )
+        let prefix = "\(connectionId.uuidString)::"
+        for (key, items) in folderPreviews where key.hasPrefix(prefix) {
+            for preview in items {
+                guard let serverId = preview.serverId, let live = byServerId[serverId] else { continue }
+                if live.lastPlaybackPosition > 0 || preview.lastPlaybackPosition > 0 {
+                    preview.lastPlaybackPosition = live.lastPlaybackPosition
+                }
+                if let lastPlayedAt = live.lastPlayedAt {
+                    preview.lastPlayedAt = lastPlayedAt
+                }
+            }
+        }
     }
 
     private func persistHomeCache() async {

@@ -544,11 +544,15 @@ struct MediaDetailView: View {
                 autoDownloadMetadata: metadataAutoDownload
             )
         }
+        let serverSyncTask = Task {
+            await store.syncServerPlaybackStateIfNeeded(for: item, in: modelContext)
+        }
 #if DEBUG
         await Task.yield()
         store.installDebugHeroWalkEpisodesIfNeeded(for: item)
 #endif
         await loadTask.value
+        await serverSyncTask.value
         store.syncLocalPlaybackStates(for: item, in: modelContext)
 #if DEBUG
         if DownloadHeroWalkFixtures.shouldAutoEnqueue, item.mediaType == .tvShow {
@@ -2271,26 +2275,65 @@ final class MediaDetailStore: ObservableObject {
 
     /// 退出播放器或刚打开详情时，用 SwiftData 中的已看和进度记录更新主条目与剧集状态。
     func syncLocalPlaybackStates(for item: MediaItem, in modelContext: ModelContext) {
-        let sourceConnectionId = item.sourceConnectionId
-        if let serverId = item.serverId {
-            let descriptor = FetchDescriptor<MediaItem>(
-                predicate: #Predicate<MediaItem> { mediaItem in
-                    mediaItem.serverId == serverId &&
-                        mediaItem.sourceConnectionId == sourceConnectionId
-                }
-            )
-            if let stored = try? modelContext.fetch(descriptor).first {
-                item.isWatched = stored.isWatched
-                item.lastPlaybackPosition = stored.lastPlaybackPosition
-                item.lastPlayedAt = stored.lastPlayedAt
-                item.isFavorite = stored.isFavorite
-            }
-        }
+        PlaybackProgressPersistence.syncState(for: item, in: modelContext)
 
         guard item.mediaType == .tvShow, !seasonEpisodes.isEmpty else { return }
         let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
         guard !localEpisodes.isEmpty else { return }
         seasonEpisodes = mergeLocalProgress(into: seasonEpisodes, localItems: localEpisodes)
+    }
+
+    /// 打开详情页时静默对齐媒体服务器最新观看进度，解决首页缓存或扫描列表的过期进度。
+    func syncServerPlaybackStateIfNeeded(for item: MediaItem, in modelContext: ModelContext) async {
+        guard item.mediaType == .movie || item.mediaType == .tvEpisode,
+              let serverId = item.serverId, !serverId.isEmpty,
+              let connection = try? connectionSnapshot(for: item, in: modelContext),
+              connection.type == .emby || connection.type == .jellyfin else {
+            return
+        }
+        // 若刚刚在本地退出播放器（60 秒内），优先保留本地实时写回的进度。
+        if let localPlayedAt = item.lastPlayedAt, Date().timeIntervalSince(localPlayedAt) < 60 {
+            return
+        }
+        let key = detailKey(for: item)
+        let generation = loadGeneration
+        guard let detail = try? await EmbyItemDetailFetcher.fetchDetail(itemId: serverId, connection: connection) else {
+            return
+        }
+        guard generation == loadGeneration, loadedKey == key, !item.isDeleted else { return }
+        if detail.lastPlaybackPosition > 0 || detail.lastPlayedAt != nil || detail.isWatchedOnServer {
+            let serverDate = detail.lastPlayedAt ?? .distantPast
+            let localDate = item.lastPlayedAt ?? .distantPast
+            let shouldAdoptPosition = item.lastPlaybackPosition <= 0 || serverDate >= localDate
+            let shouldAdoptWatched = detail.isWatchedOnServer && !item.isWatched && (item.lastPlayedAt == nil || serverDate >= localDate)
+            if shouldAdoptPosition || shouldAdoptWatched {
+                if shouldAdoptPosition {
+                    item.lastPlaybackPosition = detail.lastPlaybackPosition
+                    if let date = detail.lastPlayedAt {
+                        item.lastPlayedAt = date
+                    }
+                    if item.duration <= 0, detail.duration > 0 {
+                        item.duration = detail.duration
+                    }
+                }
+                if shouldAdoptWatched || serverDate >= localDate {
+                    item.isWatched = detail.isWatchedOnServer
+                }
+                if let stored = PlaybackProgressPersistence.findStoredItem(for: item, in: modelContext), stored !== item {
+                    if shouldAdoptPosition {
+                        stored.lastPlaybackPosition = item.lastPlaybackPosition
+                        if let date = item.lastPlayedAt {
+                            stored.lastPlayedAt = date
+                        }
+                        if stored.duration <= 0, item.duration > 0 {
+                            stored.duration = item.duration
+                        }
+                    }
+                    stored.isWatched = item.isWatched
+                    try? modelContext.save()
+                }
+            }
+        }
     }
 
     func applySeriesWatchedState(_ isWatched: Bool, for item: MediaItem, in modelContext: ModelContext) {

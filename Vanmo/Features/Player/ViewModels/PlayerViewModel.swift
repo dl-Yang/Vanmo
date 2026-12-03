@@ -79,6 +79,7 @@ final class PlayerViewModel: ObservableObject {
     /// 引擎 seek 到续播点之前会先报 0。此期间向前填充用这个时间。
     private var pendingPrefetchStart: TimeInterval?
     private var didStopPlaybackResources = false
+    private var hasPreparedPlayback = false
     private var liveRetryCount = 0
     private let externalSubtitleManager = SubtitleManager()
     private var subtitleDiscoveryTask: Task<Void, Never>?
@@ -539,10 +540,14 @@ final class PlayerViewModel: ObservableObject {
             sourceHeight: item.videoHeight
         )
         videoQuality = resolvedQuality
+        let resumeStartPosition = PlaybackProgressPersistence.resolveStartPosition(
+            for: item,
+            in: modelContext
+        )
         let qualified = await resolvedPlaybackURL(
             direct: playbackURL,
             quality: videoQuality,
-            startTime: item.lastPlaybackPosition
+            startTime: resumeStartPosition
         )
         guard generation == mediaGeneration else { return }
         beginQualityClock(origin: qualified.timeOrigin)
@@ -608,9 +613,9 @@ final class PlayerViewModel: ObservableObject {
             VanmoLogger.player.info("[PlayerVM] prefetch unavailable, loading remote URL directly")
         }
 
-        let startPosition: CMTime? = playbackTimeOrigin > 0 || item.lastPlaybackPosition <= 0
+        let startPosition: CMTime? = playbackTimeOrigin > 0 || resumeStartPosition <= 0
             ? nil
-            : CMTime(seconds: item.lastPlaybackPosition, preferredTimescale: 600)
+            : CMTime(seconds: resumeStartPosition, preferredTimescale: 600)
         let primeTime = playbackTimeOrigin > 1 ? playbackTimeOrigin : (startPosition?.seconds ?? 0)
         await HlsTranscodePrimer.prime(playlistURL: loadURL, startTime: primeTime)
         guard generation == mediaGeneration else { return }
@@ -637,8 +642,8 @@ final class PlayerViewModel: ObservableObject {
 #endif
             playbackTimeOrigin = 0
             qualityClockMode = .direct
-            let fallbackStart: CMTime? = item.lastPlaybackPosition > 0
-                ? CMTime(seconds: item.lastPlaybackPosition, preferredTimescale: 600)
+            let fallbackStart: CMTime? = resumeStartPosition > 0
+                ? CMTime(seconds: resumeStartPosition, preferredTimescale: 600)
                 : nil
             let fallbackURL: URL
             if PrefetchConfig.isProxyURL(loadURL) {
@@ -658,12 +663,21 @@ final class PlayerViewModel: ObservableObject {
             stopPlaybackResources(force: true)
             return
         }
+        hasPreparedPlayback = true
+        if playbackTimeOrigin == 0 {
+            let engineSeconds = engine.currentTime.seconds
+            if engineSeconds.isFinite, engineSeconds > 0.1 {
+                currentTime = engineSeconds
+            } else if let startSeconds = startPosition?.seconds, startSeconds.isFinite, startSeconds > 0.1 {
+                currentTime = startSeconds
+            }
+        }
         activePlaybackURL = openedURL
         if qualityReloadID == loadReloadID {
             syncDisplayedVideoQuality(requested: resolvedQuality)
         }
         armQualityClockCorrection()
-        VanmoLogger.player.info("[PlayerVM] engine.load() succeeded, state: \(String(describing: self.playbackState))")
+        VanmoLogger.player.info("[PlayerVM] engine.load() succeeded, state: \(String(describing: self.playbackState)), currentTime: \(self.currentTime)s")
         previewLaneHeaders = loadHeaders
         audioTracks = await engine.availableAudioTracks()
         let embeddedSubtitleTracks = await engine.availableSubtitleTracks()
@@ -674,20 +688,20 @@ final class PlayerViewModel: ObservableObject {
         VanmoLogger.player.info("[PlayerVM] calling engine.play()")
         engine.play()
         startNowPlaying()
+        notePrefetchPlayheadIfNeeded(time: currentTime, force: true)
         VanmoLogger.player.info("[PlayerVM] engine.play() called, state: \(String(describing: self.playbackState))")
         VanmoLogger.player.info("[PlayerVM] audio tracks: \(self.audioTracks.count), subtitle tracks: \(self.subtitleTracks.count)")
-        await updateDynamicRangeIfNeeded(for: originalURL)
-        guard generation == mediaGeneration else { return }
         loadChapters()
         preparePlaybackSession()
         if let failedTranscodeURL {
             playbackSession?.trackUnsettledTranscode(failedTranscodeURL)
         }
         playbackSession?.playbackURLDidChange(activePlaybackURL)
-        let reportPosition = startPosition?.seconds ?? currentTime
+        let reportPosition = currentTime > 0.1 ? currentTime : (startPosition?.seconds ?? 0)
         Task {
             guard generation == mediaGeneration else { return }
             await playbackSession?.started(position: reportPosition)
+            await updateDynamicRangeIfNeeded(for: originalURL)
         }
         scheduleExternalSubtitleDiscovery(for: originalURL, generation: generation)
     }
@@ -710,6 +724,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func resetPlaybackMetadata() {
+        hasPreparedPlayback = false
         currentTime = 0
         duration = 0
         playbackTimeOrigin = 0
@@ -898,10 +913,17 @@ final class PlayerViewModel: ObservableObject {
                 )
             }
         case .ended:
-            Task {
-                await engine.seek(to: .zero)
-                engine.play()
-                await playbackSession?.progress(
+            seekRequestGeneration &+= 1
+            let generation = mediaGeneration
+            let seekGeneration = seekRequestGeneration
+            Task { [weak self] in
+                guard let self else { return }
+                await self.engine.seek(to: .zero)
+                guard !Task.isCancelled,
+                      self.mediaGeneration == generation,
+                      self.seekRequestGeneration == seekGeneration else { return }
+                self.engine.play()
+                await self.playbackSession?.progress(
                     position: 0,
                     isPaused: false,
                     event: .unpause,
@@ -1988,8 +2010,11 @@ final class PlayerViewModel: ObservableObject {
             preference = "off"
         }
 
-        item.subtitlePreference = preference
-        try? item.modelContext?.save()
+        PlaybackProgressPersistence.persistSubtitlePreference(
+            preference,
+            for: item,
+            in: modelContext
+        )
     }
 
     private func preferredSubtitleIndex(
@@ -2808,22 +2833,22 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func saveProgress() {
-        guard !item.isLiveStream else { return }
-        item.lastPlaybackPosition = currentTime
-        item.lastPlayedAt = Date()
-        if item.duration <= 0, duration > 0 {
-            item.duration = duration
+        guard let result = PlaybackProgressPersistence.persistProgress(
+            for: item,
+            position: currentTime,
+            duration: duration,
+            hasPreparedPlayback: hasPreparedPlayback,
+            in: modelContext,
+            onMarkedWatched: { [weak self] in
+                self?.reportWatchedToServerIfNeeded()
+            }
+        ) else {
+            return
         }
-        if currentTime / max(duration, 1) > 0.9 {
-            item.isWatched = true
-            reportWatchedToServerIfNeeded()
-        }
-        if item.isProgressCloudSynced, let context = item.modelContext {
-            CloudSyncCoordinator.shared.markMediaProgressChanged(item, in: context)
-            try? context.save()
-            CloudSyncCoordinator.shared.requestSync(reason: "playback-progress", context: context)
-        } else {
-            try? item.modelContext?.save()
+        if result.item.isProgressCloudSynced {
+            CloudSyncCoordinator.shared.markMediaProgressChanged(result.item, in: result.context)
+            try? result.context.save()
+            CloudSyncCoordinator.shared.requestSync(reason: "playback-progress", context: result.context)
         }
     }
 

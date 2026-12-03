@@ -54,9 +54,11 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private var volumeValue: Float = 0.7
 
     private var eventTask: Task<Void, Never>?
-    private var subtitleSyncTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
+    private var configuredStartPosition: Double?
+    private var expectedInitialPosition: Double?
+    private var initialResumeGuardDeadline: CFAbsoluteTime = 0
     private var latestErrorMessage: String?
     private var currentDurationSeconds: Double = 0
     private var lastSubtitleDelay: TimeInterval = 0
@@ -84,7 +86,6 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     deinit {
         eventTask?.cancel()
-        subtitleSyncTask?.cancel()
     }
 
     func load(
@@ -136,13 +137,24 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         subtitleContentSubject.send(nil)
         bufferProgressSubject.send(0)
 
-        await recreatePlayerIfNeededOrStop()
+        let requestedStart: Double? = {
+            guard let seconds = startPosition?.seconds, seconds.isFinite, seconds > 0.1 else { return nil }
+            return seconds
+        }()
+        await recreatePlayerIfNeededOrStop(startPosition: requestedStart)
         guard generation == loadGeneration else { throw CancellationError() }
 
         let targetPlayer = player
         targetPlayer.setVideoConfiguration(Self.makeVideoOutputConfig(scaleMode: scaleMode))
         targetPlayer.setVolume(volumeValue)
         try? targetPlayer.setRate(playbackRate)
+        if let requestedStart {
+            expectedInitialPosition = requestedStart
+            initialResumeGuardDeadline = CFAbsoluteTimeGetCurrent() + 5.0
+        } else {
+            expectedInitialPosition = nil
+            initialResumeGuardDeadline = 0
+        }
 
         do {
             let info = try await openAction(targetPlayer)
@@ -154,22 +166,29 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
             if let startPosition, startPosition.seconds > 0.1 {
                 let seekTarget = currentDurationSeconds > 0
-                    ? min(startPosition.seconds, max(0, currentDurationSeconds - 0.25))
+                    ? min(startPosition.seconds, max(0, currentDurationSeconds - 0.5))
                     : startPosition.seconds
                 if seekTarget > 0.1 {
-                    try? await targetPlayer.seek(to: seekTarget)
-                    guard generation == loadGeneration else {
-                        await targetPlayer.stop()
-                        throw CancellationError()
+                    expectedInitialPosition = seekTarget
+                    initialResumeGuardDeadline = CFAbsoluteTimeGetCurrent() + 5.0
+                    let current = targetPlayer.currentTime
+                    if current.isFinite, abs(current - seekTarget) <= 2.0, current > 0.1 {
+                        currentTimeSubject.send(CMTime(seconds: current, preferredTimescale: 600))
+                        VanmoLogger.player.info("[MacVPlayerEngine] initial seek succeeded target=\(seekTarget, privacy: .public) actual=\(current, privacy: .public) attempt=open")
+                    } else {
+                        try await seekToInitialPosition(
+                            seekTarget,
+                            on: targetPlayer,
+                            generation: generation
+                        )
                     }
-                    currentTimeSubject.send(CMTime(seconds: seekTarget, preferredTimescale: 600))
                 }
             }
 
             if case .loading = state {
                 stateSubject.send(.paused)
             }
-            startSubtitleSyncLoop(generation: generation)
+            refreshSubtitles(at: targetPlayer.currentTime)
 
 #if DEBUG
             if let startedAt = performanceLoadStartedAt {
@@ -204,20 +223,37 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     func seek(to time: CMTime) async {
         let seconds = time.seconds
         guard seconds.isFinite, seconds >= 0 else { return }
+        expectedInitialPosition = nil
+        initialResumeGuardDeadline = 0
         let target = currentDurationSeconds > 0 ? min(seconds, currentDurationSeconds) : seconds
+        let generation = loadGeneration
+        let targetPlayer = player
         let wasPlaying = state == .playing || state == .buffering
 #if DEBUG
         let startedAt = CFAbsoluteTimeGetCurrent()
 #endif
         do {
-            try await player.seek(to: target)
+            try await targetPlayer.seek(to: target)
+        } catch let vError as VPlayerError where vError == .cancelled {
+            return
+        } catch is CancellationError {
+            return
         } catch {
+            guard generation == loadGeneration, player === targetPlayer else { return }
             VanmoLogger.player.error("[MacVPlayerEngine] seek failed: \(error.localizedDescription, privacy: .public)")
+            let actual = targetPlayer.currentTime
+            if actual.isFinite, actual >= 0 {
+                currentTimeSubject.send(CMTime(seconds: actual, preferredTimescale: 600))
+                refreshSubtitles(at: actual)
+            }
+            return
         }
-        currentTimeSubject.send(CMTime(seconds: target, preferredTimescale: 600))
-        refreshSubtitles(at: target)
+        guard generation == loadGeneration, player === targetPlayer else { return }
+        let settled = targetPlayer.currentTime.isFinite && targetPlayer.currentTime >= 0 ? targetPlayer.currentTime : target
+        currentTimeSubject.send(CMTime(seconds: settled, preferredTimescale: 600))
+        refreshSubtitles(at: settled)
         if wasPlaying && state != .playing {
-            player.play()
+            play()
         }
 #if DEBUG
         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
@@ -227,8 +263,8 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     func stop() {
         loadGeneration &+= 1
-        subtitleSyncTask?.cancel()
-        subtitleSyncTask = nil
+        expectedInitialPosition = nil
+        initialResumeGuardDeadline = 0
         availableChapters = []
         audioTrackMap = [:]
         embeddedSubtitleMap = [:]
@@ -346,17 +382,23 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     // MARK: - Private
 
-    private func recreatePlayerIfNeededOrStop() async {
+    private func recreatePlayerIfNeededOrStop(startPosition: Double?) async {
         await stopTask?.value
         stopTask = nil
 
         let desired = Self.currentSignature()
-        if desired != configSignature {
+        if desired != configSignature || startPosition != configuredStartPosition {
             eventTask?.cancel()
             await player.shutdown()
             configSignature = desired
+            configuredStartPosition = startPosition
             let nextPlayer = VPlayer(
-                configuration: Self.makeConfiguration(signature: desired, scaleMode: scaleMode, volume: volumeValue)
+                configuration: Self.makeConfiguration(
+                    signature: desired,
+                    scaleMode: scaleMode,
+                    volume: volumeValue,
+                    startPosition: startPosition
+                )
             )
             player = nextPlayer
             subscribeToPlayer(nextPlayer)
@@ -391,6 +433,10 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 #endif
         case .timeUpdated(let seconds):
             guard seconds.isFinite else { return }
+            if let expected = expectedInitialPosition, seconds >= expected - 1.0 {
+                expectedInitialPosition = nil
+                initialResumeGuardDeadline = 0
+            }
             currentTimeSubject.send(CMTime(seconds: seconds, preferredTimescale: 600))
             refreshSubtitles(at: seconds)
 #if DEBUG
@@ -398,6 +444,25 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 #endif
         case .seekCompleted(let seconds):
             guard seconds.isFinite else { return }
+            if let expected = expectedInitialPosition,
+               expected > 2.0,
+               seconds < 0.5,
+               CFAbsoluteTimeGetCurrent() < initialResumeGuardDeadline {
+                expectedInitialPosition = nil
+                initialResumeGuardDeadline = 0
+                let generation = loadGeneration
+                let targetPlayer = player
+                VanmoLogger.player.error("[MacVPlayerEngine] unexpected seekCompleted=\(seconds, privacy: .public) during resume, recovering to \(expected, privacy: .public)")
+                Task { @MainActor [weak self] in
+                    guard let self, self.loadGeneration == generation, self.player === targetPlayer else { return }
+                    await self.seek(to: CMTime(seconds: expected, preferredTimescale: 600))
+                }
+                return
+            }
+            if let expected = expectedInitialPosition, seconds >= expected - 1.0 {
+                expectedInitialPosition = nil
+                initialResumeGuardDeadline = 0
+            }
             currentTimeSubject.send(CMTime(seconds: seconds, preferredTimescale: 600))
             refreshSubtitles(at: seconds)
         case .bufferingChanged(let isBuffering, let forwardSeconds):
@@ -478,17 +543,51 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    private func startSubtitleSyncLoop(generation: UInt64) {
-        subtitleSyncTask?.cancel()
-        subtitleSyncTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.loadGeneration == generation else { return }
-                let time = self.player.currentTime
-                if time.isFinite {
-                    self.refreshSubtitles(at: time)
-                }
-                try? await Task.sleep(for: .milliseconds(100))
+    private func seekToInitialPosition(
+        _ target: Double,
+        on targetPlayer: VPlayer,
+        generation: UInt64
+    ) async throws {
+        var lastError: Error?
+        for attempt in 0..<2 {
+            guard generation == loadGeneration else {
+                await targetPlayer.stop()
+                throw CancellationError()
             }
+            do {
+                try await targetPlayer.seek(to: target)
+                guard generation == loadGeneration else {
+                    await targetPlayer.stop()
+                    throw CancellationError()
+                }
+                let reported = targetPlayer.currentTime
+                if target > 1.0 && (!reported.isFinite || reported < 0.5) && attempt == 0 {
+                    VanmoLogger.player.error("[MacVPlayerEngine] initial seek returned before landing target=\(target, privacy: .public) reported=\(reported, privacy: .public), retrying")
+                    try await Task.sleep(for: .milliseconds(150))
+                    continue
+                }
+                let effective = (reported.isFinite && reported > 0.1) ? reported : target
+                currentTimeSubject.send(CMTime(seconds: effective, preferredTimescale: 600))
+                VanmoLogger.player.info("[MacVPlayerEngine] initial seek succeeded target=\(target, privacy: .public) actual=\(reported, privacy: .public) attempt=\(attempt + 1, privacy: .public)")
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let vError as VPlayerError where vError == .cancelled {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                VanmoLogger.player.error("[MacVPlayerEngine] initial seek failed attempt=\(attempt + 1, privacy: .public) target=\(target, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+                if attempt == 0 {
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+            }
+        }
+        if let lastError {
+            VanmoLogger.player.error("[MacVPlayerEngine] initial seek gave up target=\(target, privacy: .public): \(lastError.localizedDescription, privacy: .public)")
+        }
+        let reported = targetPlayer.currentTime
+        if reported.isFinite && reported >= 0 {
+            currentTimeSubject.send(CMTime(seconds: reported, preferredTimescale: 600))
         }
     }
 
@@ -516,11 +615,14 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private static func makeConfiguration(
         signature: EngineConfigSignature,
         scaleMode: VideoScaleMode,
-        volume: Float
+        volume: Float,
+        startPosition: Double? = nil
     ) -> PlayerConfiguration {
         var config = PlayerConfiguration.default
+        config.startPosition = startPosition
         config.volume = volume
-        config.buffer = BufferConfiguration(forwardTargetSeconds: 2.0, forwardMaxSeconds: 12.0)
+        config.buffer = BufferConfiguration(forwardTargetSeconds: 2.5, forwardMaxSeconds: 24.0)
+        config.ioBufferSize = 262_144
         config.decodePolicy = signature.hardwareDecoding ? .hardwareFirst : .softwareOnly
         config.video = makeVideoOutputConfig(scaleMode: scaleMode)
         let channelPolicy: ChannelPolicy
@@ -536,7 +638,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             session: AudioSessionConfiguration(policy: .moviePlayback)
         )
         config.pictureInPicture = AVPictureInPictureController.isPictureInPictureSupported() ? .enabled : .default
-        config.timeUpdateInterval = 0.15
+        config.timeUpdateInterval = 0.1
         return config
     }
 
