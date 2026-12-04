@@ -1333,9 +1333,9 @@ private struct ScreenEdgeLoadingLight: View {
     @State private var startDate = Date()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             let phase = reduceMotion ? 0 : Self.phase(since: startDate, at: timeline.date)
-            EdgeCometStroke(phase: phase, cornerRadius: Self.cornerRadius)
+            EdgeLoadingGlowStroke(phase: phase, cornerRadius: Self.cornerRadius)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -1343,8 +1343,9 @@ private struct ScreenEdgeLoadingLight: View {
     }
 
     private static func phase(since start: Date, at date: Date) -> CGFloat {
-        let period: TimeInterval = 2
-        return CGFloat(date.timeIntervalSince(start).truncatingRemainder(dividingBy: period) / period)
+        let period: TimeInterval = 1.25
+        let elapsed = max(0, date.timeIntervalSince(start))
+        return CGFloat(elapsed.truncatingRemainder(dividingBy: period) / period)
     }
 
     private static var cornerRadius: CGFloat {
@@ -1352,92 +1353,85 @@ private struct ScreenEdgeLoadingLight: View {
     }
 }
 
-private struct EdgeCometStroke: View {
+private struct EdgeLoadingGlowStroke: View {
     var phase: CGFloat
     var cornerRadius: CGFloat
 
-    /// Shorter than the first bezel dash, fully inside the screen.
-    private let cometLength: CGFloat = 0.14
-    private let coreWidth: CGFloat = 3.5
-    /// Outermost first, so each brighter layer draws over the wider bloom beneath it.
-    private static let glowLayers: [(lineWidth: CGFloat, opacity: Double, blur: CGFloat)] = [
-        (28, 0.3, 12),
-        (13, 0.5, 4.5),
-        (6.5, 0.85, 1.2)
+    private static let coreWidth: CGFloat = 1.0
+    private static let inset: CGFloat = coreWidth / 2 + 2.5
+    private static let whitePeakLocation: CGFloat = 0.32
+    private static let initialAngleOffsetRadians: Double = (225.0 - Double(whitePeakLocation) * 360.0) * .pi / 180.0
+
+    private struct StrokeLayer {
+        let style: StrokeStyle
+        let gradient: Gradient
+        let blur: CGFloat
+
+        init(lineWidth: CGFloat, opacity: Double, blur: CGFloat) {
+            self.style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+            self.gradient = EdgeLoadingGlowStroke.makeGradient(opacity: opacity)
+            self.blur = blur
+        }
+    }
+
+    /// Outermost first, so each brighter layer draws over the narrower bloom beneath it.
+    private static let strokeLayers: [StrokeLayer] = [
+        StrokeLayer(lineWidth: 4.2, opacity: 0.24, blur: 2.0),
+        StrokeLayer(lineWidth: 2.0, opacity: 0.48, blur: 0),
+        StrokeLayer(lineWidth: coreWidth, opacity: 1.0, blur: 0)
     ]
 
     var body: some View {
         Canvas { context, size in
-            let inset = coreWidth / 2 + 3
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: Self.inset, dy: Self.inset)
             guard rect.width > 4, rect.height > 4 else { return }
-            let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
-            let path = Self.pathStartingAtTopLeft(Path(roundedRect: rect, cornerRadius: radius, style: .continuous))
-            var comet = path.trimmedPath(from: phase, to: min(phase + cometLength, 1))
-            if phase + cometLength > 1 {
-                comet.addPath(path.trimmedPath(from: 0, to: phase + cometLength - 1))
+            let concentricRadius = max(0, cornerRadius - Self.inset)
+            let radius = min(concentricRadius, min(rect.width, rect.height) / 2)
+            let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            // Anchor the white peak near the top-left corner at phase == 0 and sweep clockwise along the full perimeter.
+            let angle = Angle(radians: Double(phase) * 2 * .pi + Self.initialAngleOffsetRadians)
+
+            for layerConfig in Self.strokeLayers {
+                let shading = GraphicsContext.Shading.conicGradient(
+                    layerConfig.gradient,
+                    center: center,
+                    angle: angle
+                )
+                if layerConfig.blur > 0 {
+                    context.drawLayer { layer in
+                        layer.addFilter(.blur(radius: layerConfig.blur))
+                        layer.stroke(path, with: shading, style: layerConfig.style)
+                    }
+                } else {
+                    context.stroke(path, with: shading, style: layerConfig.style)
+                }
             }
-            for glow in Self.glowLayers {
-                strokeComet(context: &context, comet: comet, lineWidth: glow.lineWidth, color: Color.white.opacity(glow.opacity), blur: glow.blur)
-            }
-            strokeComet(context: &context, comet: comet, lineWidth: coreWidth, color: .white, blur: 0)
         }
-        .drawingGroup()
         .allowsHitTesting(false)
     }
 
-    /// `Path(roundedRect:)` starts at the middle of the right edge; the comet must enter through the top-left corner instead.
-    /// Falls back to the original path if the left edge has no straight segment.
-    private static func pathStartingAtTopLeft(_ path: Path) -> Path {
-        var origin: CGPoint?
-        var segments: [Path.Element] = []
-        path.forEach { element in
-            switch element {
-            case .move(let point):
-                origin = point
-            case .closeSubpath:
-                if let origin { segments.append(.line(to: origin)) }
-            default:
-                segments.append(element)
-            }
-        }
-        let bounds = path.boundingRect
-        guard let pivot = segments.firstIndex(where: { element in
-            guard case .line(let end) = element else { return false }
-            return abs(end.x - bounds.minX) < 0.5 && end.y < bounds.midY
-        }), case .line(let cornerStart) = segments[pivot] else { return path }
-
-        var anchored = Path()
-        anchored.move(to: cornerStart)
-        for element in segments[(pivot + 1)...] + segments[...pivot] {
-            switch element {
-            case .line(let end):
-                anchored.addLine(to: end)
-            case .quadCurve(let end, let control):
-                anchored.addQuadCurve(to: end, control: control)
-            case .curve(let end, let control1, let control2):
-                anchored.addCurve(to: end, control1: control1, control2: control2)
-            case .move, .closeSubpath:
-                break
-            }
-        }
-        anchored.closeSubpath()
-        return anchored
+    private static func makeGradient(opacity: Double) -> Gradient {
+        let amberSoft = CatDesign.glowAmber.opacity(opacity * 0.65)
+        let amber = CatDesign.glowAmber.opacity(opacity)
+        let white = Color.white.opacity(opacity)
+        let peakLead = whitePeakLocation - 0.04
+        let peakTrail = whitePeakLocation + 0.04
+        return Gradient(stops: [
+            .init(color: amberSoft, location: 0.0),
+            .init(color: amber, location: 0.14),
+            .init(color: white, location: peakLead),
+            .init(color: white, location: peakTrail),
+            .init(color: amber, location: 0.50),
+            .init(color: amberSoft, location: 0.75),
+            .init(color: amberSoft, location: 1.0)
+        ])
     }
+}
 
-    private func strokeComet(
-        context: inout GraphicsContext,
-        comet: Path,
-        lineWidth: CGFloat,
-        color: Color,
-        blur: CGFloat
-    ) {
-        let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-        context.drawLayer { layer in
-            if blur > 0 {
-                layer.addFilter(.blur(radius: blur))
-            }
-            layer.stroke(comet, with: .color(color), style: style)
-        }
+#Preview("Screen Edge Loading Light") {
+    ZStack {
+        Color.black.ignoresSafeArea()
+        ScreenEdgeLoadingLight()
     }
 }
