@@ -86,6 +86,7 @@ struct PlayerTracksPopover: View {
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(isSelected ? CatDesign.glowAmber.opacity(0.60) : .clear, lineWidth: 0.8)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
@@ -154,6 +155,7 @@ struct PlayerTracksPopover: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(CatDesign.glowAmber.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
             .buttonStyle(.plain)
 
@@ -238,6 +240,7 @@ struct PlayerTracksPopover: View {
             .frame(maxWidth: .infinity)
             .background(CatDesign.Cinema.surfacePill, in: Capsule())
             .overlay(Capsule().strokeBorder(CatDesign.Cinema.strokeGlass, lineWidth: 0.75))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -290,6 +293,7 @@ private struct PlayerPopoverOptionRow: View {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(isSelected ? CatDesign.Cinema.strokeAmber : .clear, lineWidth: 0.85)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }

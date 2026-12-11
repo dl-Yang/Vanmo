@@ -41,6 +41,7 @@ extension View {
                 }
                 .overlay {
                     shape.strokeBorder(stroke, lineWidth: strokeWidth)
+                        .allowsHitTesting(false)
                 }
         } else {
             self
@@ -51,6 +52,7 @@ extension View {
                 }
                 .overlay {
                     shape.strokeBorder(stroke, lineWidth: strokeWidth)
+                        .allowsHitTesting(false)
                 }
         }
     }

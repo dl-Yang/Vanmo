@@ -30,7 +30,7 @@ struct PlayerProgressBar: View {
                 .contentShape(Rectangle())
                 .gesture(scrubGesture(in: geometry.size))
         }
-        .frame(height: 22)
+        .frame(height: 28)
         .allowsHitTesting(true)
         .animation(.easeInOut(duration: 0.15), value: isSeeking)
         .onChange(of: progress) { _, newProgress in

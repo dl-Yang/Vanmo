@@ -4,6 +4,28 @@ import Combine
 import SwiftData
 import VanmoCore
 
+@MainActor
+final class PlayerTimelineState: ObservableObject {
+    @Published var currentTime: TimeInterval = 0
+    @Published var duration: TimeInterval = 0
+    @Published var cacheStart: Double = 0
+    @Published var cacheEnd: Double = 0
+    @Published var seekTime: TimeInterval = 0
+    @Published var seekPreviewActive = false
+    @Published var scrubTargetTime: TimeInterval?
+
+    var displayTime: TimeInterval {
+        if seekPreviewActive { return seekTime }
+        if let scrubTargetTime { return scrubTargetTime }
+        return currentTime
+    }
+
+    var progress: Double {
+        guard duration > 0 else { return 0 }
+        return displayTime / duration
+    }
+}
+
 private enum InteractiveScrubPhase {
     case idle
     case tracking
@@ -15,11 +37,9 @@ final class PlayerViewModel: ObservableObject {
     @AppStorage("subtitle.autoLoad") private var subtitleAutoLoad = true
     @AppStorage("subtitle.preferredLanguage") private var subtitlePreferredLanguage = "zh"
 
+    let timeline = PlayerTimelineState()
+
     @Published private(set) var playbackState: PlaybackState = .idle
-    @Published private(set) var currentTime: TimeInterval = 0
-    @Published private(set) var duration: TimeInterval = 0
-    @Published private(set) var cacheStart: Double = 0
-    @Published private(set) var cacheEnd: Double = 0
     @Published private(set) var audioTracks: [AudioTrackInfo] = []
     @Published private(set) var subtitleTracks: [SubtitleTrackInfo] = []
     @Published private(set) var chapters: [Chapter] = []
@@ -45,7 +65,6 @@ final class PlayerViewModel: ObservableObject {
             }
         }
     }
-    @Published var seekTime: TimeInterval = 0
     @Published var showAudioSelector = false
     @Published var showSubtitleSelector = false
     @Published var showChapterList = false
@@ -55,8 +74,6 @@ final class PlayerViewModel: ObservableObject {
     @Published var volumeOverlay: Float?
     @Published var seekOverlay: TimeInterval?
     @Published var isRateBoosting = false
-    @Published var seekPreviewActive = false
-    @Published var scrubTargetTime: TimeInterval?
     @Published var videoQuality = PlaybackPreferences.videoQuality
     @Published var introWindow: IntroSkipWindow?
     @Published var notice: PlayerNotice?
@@ -66,12 +83,55 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var downloadingOnlineSubtitleID: String?
     @Published private(set) var onlineSubtitleStatusMessage: String?
 
+    private(set) var currentTime: TimeInterval {
+        get { timeline.currentTime }
+        set { timeline.currentTime = newValue }
+    }
+    private(set) var duration: TimeInterval {
+        get { timeline.duration }
+        set { timeline.duration = newValue }
+    }
+    private(set) var cacheStart: Double {
+        get { timeline.cacheStart }
+        set { timeline.cacheStart = newValue }
+    }
+    private(set) var cacheEnd: Double {
+        get { timeline.cacheEnd }
+        set { timeline.cacheEnd = newValue }
+    }
+    var seekTime: TimeInterval {
+        get { timeline.seekTime }
+        set { timeline.seekTime = newValue }
+    }
+    var seekPreviewActive: Bool {
+        get { timeline.seekPreviewActive }
+        set { timeline.seekPreviewActive = newValue }
+    }
+    var scrubTargetTime: TimeInterval? {
+        get { timeline.scrubTargetTime }
+        set { timeline.scrubTargetTime = newValue }
+    }
+
     private(set) var engine: PlayerEngine
     private var item: MediaItem
     private var modelContext: ModelContext?
     private var cancellables = Set<AnyCancellable>()
     private var engineCancellables = Set<AnyCancellable>()
     private var hideControlsTask: Task<Void, Never>?
+    private var brightnessDismissTask: Task<Void, Never>?
+    private var volumeDismissTask: Task<Void, Never>?
+    private var seekDismissTask: Task<Void, Never>?
+    private var trackedBrightness: Float?
+    var isPopoverPresented = false {
+        didSet {
+            guard oldValue != isPopoverPresented else { return }
+            if isPopoverPresented {
+                hideControlsTask?.cancel()
+            } else if controlsVisible {
+                scheduleHideControls()
+            }
+        }
+    }
     private var prefetchToken: String?
     private var prefetchProxyURL: URL?
     private var showsFullLocalCache = false
@@ -485,6 +545,15 @@ final class PlayerViewModel: ObservableObject {
         externalSubtitleCueTask = nil
         introMarkerTask?.cancel()
         introMarkerTask = nil
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        brightnessDismissTask?.cancel()
+        brightnessDismissTask = nil
+        volumeDismissTask?.cancel()
+        volumeDismissTask = nil
+        seekDismissTask?.cancel()
+        seekDismissTask = nil
+        trackedBrightness = nil
         cancelInteractiveScrub()
         qualitySwitchTask?.cancel()
         qualitySwitchTask = nil
@@ -1042,15 +1111,28 @@ final class PlayerViewModel: ObservableObject {
     func skipForward(_ seconds: TimeInterval = 15) {
         let target = currentTime + seconds
         seek(to: target)
-        seekOverlay = seconds
-        dismissOverlay(\.seekOverlay)
+        showSeekOverlay(seconds)
     }
 
     func skipBackward(_ seconds: TimeInterval = 15) {
         let target = currentTime - seconds
         seek(to: target)
-        seekOverlay = -seconds
-        dismissOverlay(\.seekOverlay)
+        showSeekOverlay(-seconds)
+    }
+
+    private func showSeekOverlay(_ delta: TimeInterval) {
+        seekOverlay = delta
+        if controlsVisible {
+            scheduleHideControls()
+        }
+        seekDismissTask?.cancel()
+        seekDismissTask = Task {
+            try? await Task.sleep(for: .seconds(1.0))
+            guard !Task.isCancelled else { return }
+            withAnimation {
+                self.seekOverlay = nil
+            }
+        }
     }
 
     func setRate(_ rate: Float) {
@@ -2609,7 +2691,12 @@ final class PlayerViewModel: ObservableObject {
         hideControlsTask?.cancel()
         hideControlsTask = Task {
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, playbackState == .playing, !isSeeking, !seekPreviewActive else { return }
+            guard !Task.isCancelled,
+                  playbackState == .playing,
+                  !isSeeking,
+                  !seekPreviewActive,
+                  !isRateBoosting,
+                  !isPopoverPresented else { return }
             withAnimation(.easeOut(duration: 0.3)) {
                 controlsVisible = false
             }
@@ -2618,19 +2705,49 @@ final class PlayerViewModel: ObservableObject {
 
     // MARK: - Gesture Handlers
 
+    private var activeScreen: UIScreen? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen ?? UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.screen
+    }
+
     func handleBrightnessChange(_ delta: Float) {
-        let current = UIScreen.main.brightness
-        let newValue = Float(current) + delta
-        let clamped = max(0, min(1, newValue))
-        UIScreen.main.brightness = CGFloat(clamped)
+        let base = trackedBrightness ?? Float(activeScreen?.brightness ?? 0.5)
+        let clamped = max(0, min(1, base + delta))
+        trackedBrightness = clamped
+        activeScreen?.brightness = CGFloat(clamped)
         brightnessOverlay = clamped
-        dismissOverlay(\.brightnessOverlay)
+        if controlsVisible {
+            scheduleHideControls()
+        }
+        brightnessDismissTask?.cancel()
+        brightnessDismissTask = Task {
+            try? await Task.sleep(for: .seconds(1.0))
+            guard !Task.isCancelled else { return }
+            withAnimation {
+                self.brightnessOverlay = nil
+                self.trackedBrightness = nil
+            }
+        }
     }
 
     func handleVolumeChange(_ delta: Float) {
         setVolume(config.volume + delta)
         volumeOverlay = config.volume
-        dismissOverlay(\.volumeOverlay)
+        if controlsVisible {
+            scheduleHideControls()
+        }
+        volumeDismissTask?.cancel()
+        volumeDismissTask = Task {
+            try? await Task.sleep(for: .seconds(1.0))
+            guard !Task.isCancelled else { return }
+            withAnimation {
+                self.volumeOverlay = nil
+            }
+        }
     }
 
     /// 横向拖动调整进度。`delta` 为相对拖动起点的累计偏移秒数。
@@ -2757,6 +2874,7 @@ final class PlayerViewModel: ObservableObject {
         if isActive {
             guard !isRateBoosting else { return }
             isRateBoosting = true
+            hideControlsTask?.cancel()
             engine.playbackRate = PlayerConfig.clampedRate(PlayerConfig.maximumRate)
             #if os(iOS)
             rateBoostHaptic.prepare()
@@ -2768,6 +2886,9 @@ final class PlayerViewModel: ObservableObject {
             guard isRateBoosting else { return }
             isRateBoosting = false
             engine.playbackRate = config.playbackRate
+            if controlsVisible {
+                scheduleHideControls()
+            }
         }
     }
 
@@ -2887,13 +3008,6 @@ final class PlayerViewModel: ObservableObject {
                     "[EmbyPlayback] mark played failed: \(error.localizedDescription)"
                 )
             }
-        }
-    }
-
-    private func dismissOverlay<T>(_ keyPath: ReferenceWritableKeyPath<PlayerViewModel, T?>, after: TimeInterval = 1.0) {
-        Task {
-            try? await Task.sleep(for: .seconds(after))
-            withAnimation { self[keyPath: keyPath] = nil }
         }
     }
 

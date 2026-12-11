@@ -379,7 +379,13 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         subtitleContentSubject.send(nil)
 
         let instance = player
-        instance.pictureInPicture?.canStartAutomaticallyFromInline = false
+        if let coordinator = instance.pictureInPicture {
+            coordinator.canStartAutomaticallyFromInline = false
+            if coordinator.isActive {
+                coordinator.stop()
+            }
+        }
+        pictureInPictureActiveSubject.send(false)
         let previousStop = stopTask
         stopTask = Task { @MainActor in
             await previousStop?.value
@@ -504,6 +510,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         } else {
             await player.stop()
             player.pictureInPicture?.canStartAutomaticallyFromInline = true
+            pictureInPictureActiveSubject.send(player.pictureInPicture?.isActive == true)
         }
     }
 
@@ -856,21 +863,33 @@ struct VPlayerVideoLayer: UIViewRepresentable {
     let player: VPlayer
     let scaleMode: VideoScaleMode
     let renderRevision: UInt64
+    let isPictureInPictureActive: Bool
 
     func makeUIView(context: Context) -> VPlayerSurfaceUIView {
         let view = VPlayerSurfaceUIView()
-        view.attach(player: player, scaleMode: scaleMode, revision: renderRevision)
+        view.attach(
+            player: player,
+            scaleMode: scaleMode,
+            revision: renderRevision,
+            isPictureInPictureActive: isPictureInPictureActive
+        )
         return view
     }
 
     func updateUIView(_ uiView: VPlayerSurfaceUIView, context: Context) {
-        uiView.attach(player: player, scaleMode: scaleMode, revision: renderRevision)
+        uiView.attach(
+            player: player,
+            scaleMode: scaleMode,
+            revision: renderRevision,
+            isPictureInPictureActive: isPictureInPictureActive
+        )
     }
 }
 
 final class VPlayerSurfaceUIView: UIView {
     private weak var attachedPlayer: VPlayer?
     private var attachedRevision: UInt64 = .max
+    private var isPictureInPictureActive = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -882,7 +901,13 @@ final class VPlayerSurfaceUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func attach(player: VPlayer, scaleMode: VideoScaleMode, revision: UInt64) {
+    func attach(
+        player: VPlayer,
+        scaleMode: VideoScaleMode,
+        revision: UInt64,
+        isPictureInPictureActive: Bool
+    ) {
+        self.isPictureInPictureActive = isPictureInPictureActive
         if attachedPlayer !== player || attachedRevision != revision {
             attachedPlayer?.pictureInPictureLayer.removeFromSuperlayer()
             attachedPlayer?.videoLayer.removeFromSuperlayer()
@@ -918,6 +943,9 @@ final class VPlayerSurfaceUIView: UIView {
         player.pictureInPictureLayer.frame = bounds
         player.videoLayer.frame = bounds
         player.videoLayer.contentsScale = effectiveScale
+        // PiP 激活时隐藏内联 Metal 画面，避免小窗播放时原播放器画面同步继续渲染；
+        // pictureInPictureLayer 保持挂载且不隐藏，确保系统 PiP 会话不断开。
+        player.videoLayer.isHidden = isPictureInPictureActive || player.isSystemDolbyVisionActive
         if bounds.width > 0, bounds.height > 0 {
             let pixelSize = CGSize(
                 width: max(1, (bounds.width * effectiveScale).rounded()),

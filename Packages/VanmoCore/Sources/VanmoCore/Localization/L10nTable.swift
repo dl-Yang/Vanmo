@@ -758,5 +758,6 @@ enum L10nTable {
         "媒体规格": "MEDIA SPECIFICATIONS",
         "%d 季": "%d Seasons",
         "标记失败": "Failed to update watched state",
+        "正在画中画中播放": "Playing in Picture in Picture",
     ]
 }

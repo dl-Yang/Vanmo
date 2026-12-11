@@ -4,25 +4,31 @@ import AVKit
 import SwiftData
 import VanmoCore
 
+private final class PlaybackStallTracker: ObservableObject {
+    var lastAdvance = Date()
+}
+
 struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var viewModel: PlayerViewModel
     @StateObject private var pictureInPicture = PlayerPictureInPictureController()
+    @StateObject private var stallTracker = PlaybackStallTracker()
     @State private var activePopoverTab: PlayerPopoverTab?
     @State private var debugHoldLoading = false
     @State private var playbackStalled = false
-    @State private var lastPlaybackAdvance = Date()
-    @State private var dragAxis: DragAxis?
-    @State private var lastVerticalTranslation: CGFloat = 0
     @State private var isClosingPlayer = false
     @State private var suppressEntranceAnimation = true
     private let onClose: (() -> Void)?
 
-    private enum DragAxis {
-        case horizontal
-        case vertical
+    private var isPipActive: Bool {
+        pictureInPicture.isActive || viewModel.isPictureInPictureActive
+    }
+
+    private var isPlaybackError: Bool {
+        if case .error = viewModel.playbackState { return true }
+        return false
     }
 
     init(item: MediaItem, onClose: (() -> Void)? = nil) {
@@ -47,19 +53,65 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
             }
 
+            if !isPipActive {
+                SubtitleOverlayView(
+                    content: viewModel.currentSubtitleContent,
+                    style: viewModel.subtitleStyle
+                )
+                .allowsHitTesting(false)
+                .ignoresSafeArea()
+            } else if !isPlaybackError {
+                pictureInPicturePlaceholder
+                    .allowsHitTesting(false)
+            }
+
             if case .error(let message) = viewModel.playbackState {
                 errorStateOverlay(message: message)
             }
 
-            SubtitleOverlayView(
-                content: viewModel.currentSubtitleContent,
-                style: viewModel.subtitleStyle
+            PlayerGestureOverlay(
+                isLiveStream: viewModel.isLiveStream,
+                isGestureEnabled: viewModel.notice == nil,
+                allowsPlaybackGestures: !isPlaybackError,
+                onSingleTap: {
+                    if activePopoverTab != nil {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activePopoverTab = nil
+                        }
+                    } else {
+                        viewModel.toggleControls()
+                    }
+                },
+                onDoubleTap: {
+                    if activePopoverTab != nil {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activePopoverTab = nil
+                        }
+                    } else {
+                        viewModel.togglePlayPause()
+                    }
+                },
+                onSeekChanged: { seconds in
+                    viewModel.handleSeekGesture(seconds)
+                },
+                onSeekEnded: {
+                    viewModel.commitSeekGesture()
+                },
+                onBrightnessChanged: { delta in
+                    viewModel.handleBrightnessChange(delta)
+                },
+                onVolumeChanged: { delta in
+                    viewModel.handleVolumeChange(delta)
+                },
+                onRateBoostChanged: { active in
+                    viewModel.handleRateBoost(isActive: active)
+                }
             )
-            .allowsHitTesting(false)
             .ignoresSafeArea()
 
-            gestureLayer
-                .allowsHitTesting(!viewModel.controlsVisible)
+            if isPipActive, !isPlaybackError, activePopoverTab == nil, viewModel.notice == nil {
+                pictureInPictureExitAction
+            }
 
             if activePopoverTab != nil {
                 Color.clear
@@ -186,20 +238,24 @@ struct PlayerView: View {
             EpisodeSelectorView(viewModel: viewModel)
                 .presentationDetents([.medium, .large])
         }
-        .onChange(of: viewModel.currentTime) { _, _ in
-            lastPlaybackAdvance = Date()
-            playbackStalled = false
-        }
-        .onChange(of: viewModel.playbackState) { _, state in
-            lastPlaybackAdvance = Date()
-            if state != .playing {
+        .onReceive(viewModel.timeline.$currentTime) { _ in
+            stallTracker.lastAdvance = Date()
+            if playbackStalled {
                 playbackStalled = false
             }
         }
-        .onChange(of: viewModel.seekPreviewActive) { _, active in
-            if !active {
-                lastPlaybackAdvance = Date()
+        .onChange(of: viewModel.playbackState) { _, state in
+            stallTracker.lastAdvance = Date()
+            if state != .playing, playbackStalled {
                 playbackStalled = false
+            }
+        }
+        .onReceive(viewModel.timeline.$seekPreviewActive) { active in
+            if !active {
+                stallTracker.lastAdvance = Date()
+                if playbackStalled {
+                    playbackStalled = false
+                }
             }
         }
         .task(id: viewModel.playbackState) {
@@ -207,7 +263,7 @@ struct PlayerView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 guard viewModel.playbackState == .playing else { return }
-                if Date().timeIntervalSince(lastPlaybackAdvance) > 1.2 {
+                if Date().timeIntervalSince(stallTracker.lastAdvance) > 1.2, !playbackStalled {
                     playbackStalled = true
                 }
             }
@@ -216,6 +272,9 @@ struct PlayerView: View {
             if !visible {
                 activePopoverTab = nil
             }
+        }
+        .onChange(of: activePopoverTab) { _, tab in
+            viewModel.isPopoverPresented = (tab != nil)
         }
     }
 
@@ -256,77 +315,64 @@ struct PlayerView: View {
             VPlayerVideoLayer(
                 player: vpEngine.player,
                 scaleMode: viewModel.config.scaleMode,
-                renderRevision: viewModel.vplayerRenderRevision
+                renderRevision: viewModel.vplayerRenderRevision,
+                isPictureInPictureActive: isPipActive
             )
                 .ignoresSafeArea()
         }
     }
 
-    // MARK: - Gesture Layer
+    private var pictureInPicturePlaceholder: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-    private var gestureLayer: some View {
-        GeometryReader { geometry in
-            Rectangle()
-                .fill(.clear)
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    viewModel.togglePlayPause()
-                }
-                .onTapGesture {
-                    viewModel.toggleControls()
-                }
-                .gesture(panGesture(in: geometry.size))
-                .simultaneousGesture(rateBoostGesture)
+            VStack(spacing: 12) {
+                Image("CatLGPip")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 30, height: 30)
+                    .foregroundStyle(CatDesign.glowAmber)
+
+                Text(L10n.tr("正在画中画中播放"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(CatDesign.Cinema.textIvory)
+            }
+            .offset(y: -20)
         }
     }
 
-    private func panGesture(in size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                if dragAxis == nil {
-                    let horizontal = abs(value.translation.width)
-                    let vertical = abs(value.translation.height)
-                    dragAxis = horizontal > vertical ? .horizontal : .vertical
-                    lastVerticalTranslation = value.translation.height
-                }
+    private var pictureInPictureExitAction: some View {
+        Button {
+            if viewModel.avPlayer != nil {
+                pictureInPicture.toggle()
+            } else {
+                viewModel.toggleVPlayerPictureInPicture()
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "pip.exit")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(CatDesign.glowAmber)
 
-                switch dragAxis {
-                case .horizontal:
-                    let seconds = value.translation.width / size.width * 120
-                    viewModel.handleSeekGesture(Double(seconds))
-                case .vertical:
-                    let incremental = value.translation.height - lastVerticalTranslation
-                    lastVerticalTranslation = value.translation.height
-                    let delta = -Float(incremental / size.height)
-                    if value.startLocation.x < size.width / 2 {
-                        viewModel.handleBrightnessChange(delta)
-                    } else {
-                        viewModel.handleVolumeChange(delta)
-                    }
-                case .none:
-                    break
-                }
+                Text(L10n.tr("退出画中画"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(CatDesign.Cinema.textIvory)
             }
-            .onEnded { _ in
-                if dragAxis == .horizontal {
-                    viewModel.commitSeekGesture()
-                }
-                dragAxis = nil
-                lastVerticalTranslation = 0
-            }
-    }
-
-    private var rateBoostGesture: some Gesture {
-        LongPressGesture(minimumDuration: 0.4)
-            .sequenced(before: DragGesture(minimumDistance: 0))
-            .onChanged { value in
-                if case .second(true, _) = value {
-                    viewModel.handleRateBoost(isActive: true)
-                }
-            }
-            .onEnded { _ in
-                viewModel.handleRateBoost(isActive: false)
-            }
+            .padding(.horizontal, 16)
+            .frame(height: 36)
+            .catLiquidGlass(
+                in: Capsule(),
+                tint: amberGlassTint,
+                fallbackFill: CatDesign.Cinema.surfaceGlassElevated,
+                stroke: amberGlassStroke,
+                strokeWidth: 1
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlayerControlButtonStyle())
+        .offset(y: 30)
+        .accessibilityLabel(L10n.tr("退出画中画"))
     }
 
     // MARK: - Controls Overlay
@@ -368,17 +414,7 @@ struct PlayerView: View {
             VStack(spacing: 0) {
                 topBar
 
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if activePopoverTab != nil {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                activePopoverTab = nil
-                            }
-                        } else {
-                            viewModel.toggleControls()
-                        }
-                    }
+                Spacer(minLength: 0)
 
                 bottomFloatingDeck
             }
@@ -420,7 +456,7 @@ struct PlayerView: View {
     }
 
     private var topLeftTitlePill: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: closePlayer) {
                 Image("CatLGBack")
                     .renderingMode(.template)
@@ -431,8 +467,10 @@ struct PlayerView: View {
                     .frame(width: 30, height: 30)
                     .background(CatDesign.Cinema.surfacePill, in: Circle())
                     .overlay(Circle().strokeBorder(cinemaGlassStroke, lineWidth: 0.75))
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(L10n.tr("关闭"))
 
             HStack(spacing: 8) {
@@ -470,7 +508,7 @@ struct PlayerView: View {
                     .layoutPriority(1)
             }
         }
-        .padding(.leading, 5)
+        .padding(.leading, 2)
         .padding(.trailing, 12)
         .frame(height: 40)
         .catLiquidGlass(
@@ -485,7 +523,6 @@ struct PlayerView: View {
     private var topRightActionGroup: some View {
         HStack(spacing: 8) {
             if pictureInPicture.isSupported && viewModel.canShowPictureInPictureButton {
-                let isPipActive = pictureInPicture.isActive || viewModel.isPictureInPictureActive
                 Button {
                     if viewModel.avPlayer != nil {
                         pictureInPicture.toggle()
@@ -513,8 +550,9 @@ struct PlayerView: View {
                         stroke: isPipActive ? amberGlassStroke : cinemaGlassStroke,
                         strokeWidth: 1
                     )
+                    .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PlayerControlButtonStyle())
                 .accessibilityLabel(isPipActive ? L10n.tr("退出画中画") : L10n.tr("进入画中画"))
             }
 
@@ -527,6 +565,7 @@ struct PlayerView: View {
                     stroke: cinemaGlassStroke,
                     strokeWidth: 1
                 )
+                .contentShape(Circle())
                 .accessibilityLabel(L10n.tr("投屏"))
 
             let isTracksActive = activePopoverTab != nil
@@ -550,8 +589,9 @@ struct PlayerView: View {
                         stroke: isTracksActive ? amberGlassStroke : cinemaGlassStroke,
                         strokeWidth: 1
                     )
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(L10n.tr("轨道设置"))
         }
     }
@@ -605,18 +645,10 @@ struct PlayerView: View {
                 Spacer()
             }
         } else {
-            VStack(spacing: 10) {
-                PlayerProgressBar(
-                    progress: viewModel.progress,
-                    cacheStart: viewModel.cacheStart,
-                    cacheEnd: viewModel.cacheEnd,
-                    isSeeking: $viewModel.isSeeking,
-                    onScrub: { fraction in
-                        viewModel.updateScrubTarget(fraction)
-                    },
-                    onSeek: { fraction in
-                        viewModel.commitScrub(toFraction: fraction)
-                    }
+            VStack(spacing: 7) {
+                PlayerProgressBarHost(
+                    viewModel: viewModel,
+                    timeline: viewModel.timeline
                 )
 
                 controlsRow
@@ -635,11 +667,8 @@ struct PlayerView: View {
     }
 
     private var leftTransportIsland: some View {
-        HStack(spacing: 14) {
-            Text("\(viewModel.displayTime.formattedDuration) / \(viewModel.duration.formattedDuration)")
-                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(Color(red: 244 / 255, green: 239 / 255, blue: 230 / 255).opacity(0.80))
-                .lineLimit(1)
+        HStack(spacing: 12) {
+            PlayerTimeDisplayView(timeline: viewModel.timeline)
 
             Rectangle()
                 .fill(Color(red: 244 / 255, green: 239 / 255, blue: 230 / 255).opacity(0.16))
@@ -647,7 +676,8 @@ struct PlayerView: View {
 
             transportButtons
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
         .frame(height: 44)
         .catLiquidGlass(
             in: Capsule(),
@@ -659,16 +689,16 @@ struct PlayerView: View {
     }
 
     private var transportButtons: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Button { viewModel.skipBackward() } label: {
                 Image("CatLGSkipBack15")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 20, height: 20)
-                    .frame(width: 28, height: 40)
+                    .frame(width: 34, height: 42)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(L10n.tr("快退"))
 
             Button { viewModel.togglePlayPause() } label: {
@@ -699,10 +729,10 @@ struct PlayerView: View {
                         lineWidth: 0.75
                     )
                 )
-                .frame(width: 36, height: 40)
+                .frame(width: 38, height: 42)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(
                 showsLoadingChrome
                     ? L10n.tr("正在加载")
@@ -714,10 +744,10 @@ struct PlayerView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 20, height: 20)
-                    .frame(width: 28, height: 40)
+                    .frame(width: 34, height: 42)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(L10n.tr("快进"))
 
             Button {
@@ -732,10 +762,10 @@ struct PlayerView: View {
                     .scaledToFit()
                     .frame(width: 18, height: 18)
                     .opacity(viewModel.canSelectEpisode ? 1 : 0.35)
-                    .frame(width: 28, height: 40)
+                    .frame(width: 34, height: 42)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .disabled(!viewModel.canSelectEpisode)
             .accessibilityLabel(L10n.tr("下一集"))
         }
@@ -743,34 +773,12 @@ struct PlayerView: View {
 
     private var quickActionPills: some View {
         HStack(spacing: 8) {
-            if viewModel.canSkipIntro {
-                Button {
-                    viewModel.skipIntro()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image("CatLeapingEar")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 18, height: 14)
-
-                        Text(L10n.tr("跳过片头"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(CatDesign.glowAmber)
-                    }
-                    .padding(.leading, 13)
-                    .padding(.trailing, 14)
-                    .frame(height: 44)
-                    .catLiquidGlass(
-                        in: Capsule(),
-                        tint: amberGlassTint,
-                        fallbackFill: CatDesign.glowAmber.opacity(0.15),
-                        stroke: amberGlassStroke,
-                        strokeWidth: 1
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.tr("跳过片头"))
-            }
+            PlayerSkipIntroButton(
+                viewModel: viewModel,
+                timeline: viewModel.timeline,
+                amberGlassTint: amberGlassTint,
+                amberGlassStroke: amberGlassStroke
+            )
 
             let isSpeedActive = activePopoverTab == .speed
             Button {
@@ -789,8 +797,9 @@ struct PlayerView: View {
                         stroke: isSpeedActive ? amberGlassStroke : cinemaGlassStroke,
                         strokeWidth: 1
                     )
+                    .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerControlButtonStyle())
             .accessibilityLabel(L10n.tr("倍速"))
         }
     }
@@ -1267,7 +1276,13 @@ struct EpisodeSelectorView: View {
 
 struct ChapterListView: View {
     @ObservedObject var viewModel: PlayerViewModel
+    @ObservedObject private var timeline: PlayerTimelineState
     @Environment(\.dismiss) private var dismiss
+
+    init(viewModel: PlayerViewModel) {
+        self.viewModel = viewModel
+        _timeline = ObservedObject(wrappedValue: viewModel.timeline)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1323,8 +1338,371 @@ struct ChapterListView: View {
     }
 
     private func isCurrentChapter(_ chapter: Chapter) -> Bool {
-        let current = viewModel.currentTime
+        let current = timeline.currentTime
         return current >= chapter.startTime.seconds && current < chapter.endTime.seconds
+    }
+}
+
+// MARK: - Isolated Timeline Subviews & Gesture Overlay
+
+private struct PlayerControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.75 : 1.0)
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+private struct PlayerProgressBarHost: View {
+    @ObservedObject var viewModel: PlayerViewModel
+    @ObservedObject var timeline: PlayerTimelineState
+
+    var body: some View {
+        PlayerProgressBar(
+            progress: timeline.progress,
+            cacheStart: timeline.cacheStart,
+            cacheEnd: timeline.cacheEnd,
+            isSeeking: $viewModel.isSeeking,
+            onScrub: { fraction in
+                viewModel.updateScrubTarget(fraction)
+            },
+            onSeek: { fraction in
+                viewModel.commitScrub(toFraction: fraction)
+            }
+        )
+    }
+}
+
+private struct PlayerTimeDisplayView: View {
+    @ObservedObject var timeline: PlayerTimelineState
+
+    var body: some View {
+        Text("\(timeline.displayTime.formattedDuration) / \(timeline.duration.formattedDuration)")
+            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(Color(red: 244 / 255, green: 239 / 255, blue: 230 / 255).opacity(0.80))
+            .lineLimit(1)
+    }
+}
+
+private struct PlayerSkipIntroButton: View {
+    @ObservedObject var viewModel: PlayerViewModel
+    @ObservedObject var timeline: PlayerTimelineState
+    let amberGlassTint: Color
+    let amberGlassStroke: Color
+
+    var body: some View {
+        if let introWindow = viewModel.introWindow,
+           !viewModel.isLiveStream,
+           introWindow.contains(timeline.displayTime) {
+            Button {
+                viewModel.skipIntro()
+            } label: {
+                HStack(spacing: 6) {
+                    Image("CatLeapingEar")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 14)
+
+                    Text(L10n.tr("跳过片头"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(CatDesign.glowAmber)
+                }
+                .padding(.leading, 13)
+                .padding(.trailing, 14)
+                .frame(height: 44)
+                .catLiquidGlass(
+                    in: Capsule(),
+                    tint: amberGlassTint,
+                    fallbackFill: CatDesign.glowAmber.opacity(0.15),
+                    stroke: amberGlassStroke,
+                    strokeWidth: 1
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(PlayerControlButtonStyle())
+            .accessibilityLabel(L10n.tr("跳过片头"))
+        }
+    }
+}
+
+private struct PlayerGestureOverlay: UIViewRepresentable {
+    let isLiveStream: Bool
+    let isGestureEnabled: Bool
+    let allowsPlaybackGestures: Bool
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+    let onSeekChanged: (TimeInterval) -> Void
+    let onSeekEnded: () -> Void
+    let onBrightnessChanged: (Float) -> Void
+    let onVolumeChanged: (Float) -> Void
+    let onRateBoostChanged: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            isLiveStream: isLiveStream,
+            isGestureEnabled: isGestureEnabled,
+            allowsPlaybackGestures: allowsPlaybackGestures,
+            onSingleTap: onSingleTap,
+            onDoubleTap: onDoubleTap,
+            onSeekChanged: onSeekChanged,
+            onSeekEnded: onSeekEnded,
+            onBrightnessChanged: onBrightnessChanged,
+            onVolumeChanged: onVolumeChanged,
+            onRateBoostChanged: onRateBoostChanged
+        )
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = false
+        context.coordinator.install(on: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.update(
+            isLiveStream: isLiveStream,
+            isGestureEnabled: isGestureEnabled,
+            allowsPlaybackGestures: allowsPlaybackGestures,
+            onSingleTap: onSingleTap,
+            onDoubleTap: onDoubleTap,
+            onSeekChanged: onSeekChanged,
+            onSeekEnded: onSeekEnded,
+            onBrightnessChanged: onBrightnessChanged,
+            onVolumeChanged: onVolumeChanged,
+            onRateBoostChanged: onRateBoostChanged
+        )
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.cancelActiveGesturesIfNeeded()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private enum PanAxis {
+            case horizontal
+            case vertical
+        }
+
+        private var isLiveStream: Bool
+        private var isGestureEnabled: Bool
+        private var allowsPlaybackGestures: Bool
+        private var onSingleTap: () -> Void
+        private var onDoubleTap: () -> Void
+        private var onSeekChanged: (TimeInterval) -> Void
+        private var onSeekEnded: () -> Void
+        private var onBrightnessChanged: (Float) -> Void
+        private var onVolumeChanged: (Float) -> Void
+        private var onRateBoostChanged: (Bool) -> Void
+
+        private var singleTapRecognizer: UITapGestureRecognizer?
+        private var doubleTapRecognizer: UITapGestureRecognizer?
+        private var panRecognizer: UIPanGestureRecognizer?
+        private var longPressRecognizer: UILongPressGestureRecognizer?
+
+        private var panAxis: PanAxis?
+        private var panStartLocation: CGPoint = .zero
+        private var lastVerticalTranslation: CGFloat = 0
+        private var didStartHorizontalSeek = false
+        private var isRateBoostActive = false
+
+        init(
+            isLiveStream: Bool,
+            isGestureEnabled: Bool,
+            allowsPlaybackGestures: Bool,
+            onSingleTap: @escaping () -> Void,
+            onDoubleTap: @escaping () -> Void,
+            onSeekChanged: @escaping (TimeInterval) -> Void,
+            onSeekEnded: @escaping () -> Void,
+            onBrightnessChanged: @escaping (Float) -> Void,
+            onVolumeChanged: @escaping (Float) -> Void,
+            onRateBoostChanged: @escaping (Bool) -> Void
+        ) {
+            self.isLiveStream = isLiveStream
+            self.isGestureEnabled = isGestureEnabled
+            self.allowsPlaybackGestures = allowsPlaybackGestures
+            self.onSingleTap = onSingleTap
+            self.onDoubleTap = onDoubleTap
+            self.onSeekChanged = onSeekChanged
+            self.onSeekEnded = onSeekEnded
+            self.onBrightnessChanged = onBrightnessChanged
+            self.onVolumeChanged = onVolumeChanged
+            self.onRateBoostChanged = onRateBoostChanged
+        }
+
+        func install(on view: UIView) {
+            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delegate = self
+
+            let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
+            singleTap.numberOfTapsRequired = 1
+            singleTap.cancelsTouchesInView = false
+            singleTap.require(toFail: doubleTap)
+            singleTap.delegate = self
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+
+            let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            longPress.minimumPressDuration = 0.38
+            longPress.cancelsTouchesInView = false
+            longPress.delegate = self
+
+            view.addGestureRecognizer(doubleTap)
+            view.addGestureRecognizer(singleTap)
+            view.addGestureRecognizer(pan)
+            view.addGestureRecognizer(longPress)
+
+            doubleTapRecognizer = doubleTap
+            singleTapRecognizer = singleTap
+            panRecognizer = pan
+            longPressRecognizer = longPress
+        }
+
+        func update(
+            isLiveStream: Bool,
+            isGestureEnabled: Bool,
+            allowsPlaybackGestures: Bool,
+            onSingleTap: @escaping () -> Void,
+            onDoubleTap: @escaping () -> Void,
+            onSeekChanged: @escaping (TimeInterval) -> Void,
+            onSeekEnded: @escaping () -> Void,
+            onBrightnessChanged: @escaping (Float) -> Void,
+            onVolumeChanged: @escaping (Float) -> Void,
+            onRateBoostChanged: @escaping (Bool) -> Void
+        ) {
+            self.isLiveStream = isLiveStream
+            self.isGestureEnabled = isGestureEnabled
+            self.allowsPlaybackGestures = allowsPlaybackGestures
+            self.onSingleTap = onSingleTap
+            self.onDoubleTap = onDoubleTap
+            self.onSeekChanged = onSeekChanged
+            self.onSeekEnded = onSeekEnded
+            self.onBrightnessChanged = onBrightnessChanged
+            self.onVolumeChanged = onVolumeChanged
+            self.onRateBoostChanged = onRateBoostChanged
+            if !isGestureEnabled || !allowsPlaybackGestures {
+                cancelActiveGesturesIfNeeded()
+            }
+        }
+
+        func cancelActiveGesturesIfNeeded() {
+            if isRateBoostActive {
+                isRateBoostActive = false
+                onRateBoostChanged(false)
+            }
+            if didStartHorizontalSeek {
+                didStartHorizontalSeek = false
+                onSeekEnded()
+            }
+            panAxis = nil
+            lastVerticalTranslation = 0
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isGestureEnabled else { return false }
+            if !allowsPlaybackGestures &&
+                (gestureRecognizer === panRecognizer ||
+                 gestureRecognizer === longPressRecognizer ||
+                 gestureRecognizer === doubleTapRecognizer) {
+                return false
+            }
+            if gestureRecognizer === panRecognizer,
+               let lpState = longPressRecognizer?.state,
+               lpState == .began || lpState == .changed {
+                return false
+            }
+            if gestureRecognizer === longPressRecognizer,
+               let panState = panRecognizer?.state,
+               panState == .began || panState == .changed {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, isGestureEnabled else { return }
+            onSingleTap()
+        }
+
+        @objc private func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard recognizer.state == .ended, isGestureEnabled else { return }
+            onDoubleTap()
+        }
+
+        @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let view = recognizer.view, view.bounds.width > 0, view.bounds.height > 0 else { return }
+            switch recognizer.state {
+            case .began:
+                panStartLocation = recognizer.location(in: view)
+                panAxis = nil
+                lastVerticalTranslation = 0
+                didStartHorizontalSeek = false
+            case .changed:
+                let translation = recognizer.translation(in: view)
+                if panAxis == nil {
+                    guard abs(translation.x) >= 4 || abs(translation.y) >= 4 else { return }
+                    panAxis = abs(translation.x) >= abs(translation.y) ? .horizontal : .vertical
+                    lastVerticalTranslation = translation.y
+                }
+                switch panAxis {
+                case .horizontal:
+                    guard !isLiveStream else { return }
+                    didStartHorizontalSeek = true
+                    let seconds = Double(translation.x / view.bounds.width) * 120
+                    onSeekChanged(seconds)
+                case .vertical:
+                    let incremental = translation.y - lastVerticalTranslation
+                    lastVerticalTranslation = translation.y
+                    let delta = -Float(incremental / view.bounds.height)
+                    if panStartLocation.x < view.bounds.width / 2 {
+                        onBrightnessChanged(delta)
+                    } else {
+                        onVolumeChanged(delta)
+                    }
+                case .none:
+                    break
+                }
+            case .ended, .cancelled, .failed:
+                if didStartHorizontalSeek {
+                    didStartHorizontalSeek = false
+                    onSeekEnded()
+                }
+                panAxis = nil
+                lastVerticalTranslation = 0
+            default:
+                break
+            }
+        }
+
+        @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                guard !isRateBoostActive else { return }
+                isRateBoostActive = true
+                onRateBoostChanged(true)
+            case .ended, .cancelled, .failed:
+                guard isRateBoostActive else { return }
+                isRateBoostActive = false
+                onRateBoostChanged(false)
+            default:
+                break
+            }
+        }
     }
 }
 

@@ -384,8 +384,13 @@ private final class LandscapePlayerHostingController: UIHostingController<AnyVie
         true
     }
 
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        .all
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
         onDidAppear?()
     }
 
