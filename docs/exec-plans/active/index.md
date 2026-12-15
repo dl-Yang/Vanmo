@@ -20,6 +20,10 @@ Out of default scope for a validation plan: downloads, library scan persistence,
 
 ## Current Plans
 
+### Implementation, CloudKit account-key dedupe
+
+- [`2026-12-11-cloudkit-account-key-dedupe.md`](2026-12-11-cloudkit-account-key-dedupe.md) — **In progress.** OAuth and Plex connections dedupe on a non-secret account key instead of the placeholder host or the selected Plex endpoint
+
 ### Implementation, VPlayer SDK migration (GPL removal)
 
 - [`2026-12-01-vplayer-sdk-migration.md`](2026-12-01-vplayer-sdk-migration.md) — **In progress.** Replace KSPlayer and GPL FFmpeg across iOS and macOS with LGPL `VPlayer` binary XCFrameworks

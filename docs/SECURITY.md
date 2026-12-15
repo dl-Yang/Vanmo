@@ -5,7 +5,7 @@ This document defines Vanmo's durable rules for credentials, persisted data, URL
 ## Credentials and Keychain
 
 - Connection passwords belong in `KeychainManager`; OAuth credentials belong in `OAuthCredentialStore`.
-- `SavedConnection` may store non-sensitive connection configuration but must not store passwords, access tokens, refresh tokens, cookies, or equivalent secrets.
+- `SavedConnection` may store non-sensitive connection configuration but must not store passwords, access tokens, refresh tokens, cookies, or equivalent secrets. `accountKey` stores a provider user id, or a Plex server client identifier plus the account name already kept on the connection. It must not store a token or refresh token.
 - Keep iOS and macOS Keychain access groups aligned with `project.yml` and their entitlements. The groups stay platform-specific (`com.vanmo.app` vs `com.vanmo.app.mac`). A 2026-09-03 review rejected iCloud Keychain (`kSecAttrSynchronizable`) password sync; do not add it without a new security review.
 - Keep `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on connection secrets unless that review replaces it.
 - Never place real credentials in source, documentation, fixtures, screenshots, issue text, plan evidence, or test output.

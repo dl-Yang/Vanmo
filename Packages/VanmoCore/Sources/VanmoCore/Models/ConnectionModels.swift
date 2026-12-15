@@ -284,6 +284,9 @@ public final class SavedConnection {
     public var host: String = ""
     public var port: Int = 0
     public var username: String?
+    /// 非密码登录的稳定身份。OAuth 存服务商用户 ID，pCloud 还会带上数据中心 host；
+    /// Plex 存 `clientIdentifier|用户名`。密码连接和本地文件夹保持为空。这里不是 token。
+    public var accountKey: String?
     public var path: String?
     /// 仅 localFolder 使用：security-scoped bookmark，跨 App 重启恢复访问权限。
     /// 跨设备 CloudKit 同步后通常无法直接复用，新设备需重新授权。
@@ -314,6 +317,7 @@ public final class SavedConnection {
         self.host = host
         self.port = port ?? type.defaultPort
         self.username = username
+        self.accountKey = nil
         self.path = path
         self.bookmarkData = bookmarkData
         self.isFavorite = false

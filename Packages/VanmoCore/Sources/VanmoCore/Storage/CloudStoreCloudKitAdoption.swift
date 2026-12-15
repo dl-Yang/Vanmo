@@ -287,6 +287,7 @@ struct SavedConnectionDraft {
         host = connection.host
         port = connection.port
         username = connection.username
+        accountKey = connection.accountKey
         path = connection.path
         bookmarkData = connection.bookmarkData
         isFavorite = connection.isFavorite
@@ -304,6 +305,7 @@ struct SavedConnectionDraft {
     var host: String
     var port: Int
     var username: String?
+    var accountKey: String?
     var path: String?
     var bookmarkData: Data?
     var isFavorite: Bool
@@ -395,6 +397,7 @@ extension SavedConnection {
             bookmarkData: draft.bookmarkData
         )
         id = draft.id
+        accountKey = draft.accountKey
         isFavorite = draft.isFavorite
         lastConnectedAt = draft.lastConnectedAt
         lastSyncedAt = draft.lastSyncedAt

@@ -603,38 +603,42 @@ final class ConnectionsViewModel: ObservableObject {
     @discardableResult
     func beginOAuthConnection(type: ConnectionType, name: String?) async -> Bool {
         guard type.supportsOAuthLogin else { return false }
+        guard let context = modelContext else { return false }
 
-        let connectionId = UUID()
+        let credential: OAuthCredential
         do {
-            let credential = try await OAuthCoordinator.shared.authenticate(type: type)
-            try OAuthCredentialStore.save(credential, connectionId: connectionId)
+            credential = try await OAuthCoordinator.shared.authenticate(type: type)
         } catch {
             errorMessage = error.localizedDescription
             return false
         }
 
-        let connection = SavedConnection(
-            name: (name?.isEmpty == false ? name! : type.displayName),
-            type: type,
-            host: "oauth",
-            port: type.defaultPort,
-            username: nil,
-            path: nil
-        )
-        connection.id = connectionId
-
-        modelContext?.insert(connection)
-        try? modelContext?.save()
-        CloudSyncCoordinator.shared.markConnectionChanged(connection)
-        CloudSyncCoordinator.shared.requestSync(reason: "oauth-connection-created", context: modelContext)
-        await loadSavedConnections()
-
-        guard let saved = savedConnections.first(where: { $0.id == connectionId }) else {
+        let displayName = (name?.isEmpty == false ? name! : type.displayName)
+        let saved: (connection: SavedConnection, reused: Bool)
+        do {
+            saved = try await AccountBackedConnectionSave.saveOAuthConnection(
+                name: displayName,
+                type: type,
+                credential: credential,
+                in: context
+            )
+            try context.save()
+        } catch {
+            errorMessage = error.localizedDescription
             return false
         }
-        CloudSyncedConnectionActivation.markProcessed([saved.id])
-        await selectConnection(saved, promptForMissingCredential: false)
-        return await connectAndScan(saved, showErrorAlert: true)
+        CloudSyncCoordinator.shared.requestSync(
+            reason: saved.reused ? "oauth-connection-updated" : "oauth-connection-created",
+            context: context
+        )
+        await loadSavedConnections()
+
+        guard let row = savedConnections.first(where: { $0.id == saved.connection.id }) else {
+            return false
+        }
+        CloudSyncedConnectionActivation.markProcessed([row.id])
+        await selectConnection(row, promptForMissingCredential: false)
+        return await connectAndScan(row, showErrorAlert: true)
     }
 
     // MARK: - Plex PIN sign-in
@@ -658,51 +662,31 @@ final class ConnectionsViewModel: ObservableObject {
         let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let displayName = trimmedName.isEmpty ? server.name : trimmedName
 
-        // 同服务器/端口/账号的 Plex 行会被 ConnectionIdentity 合并；先复用已有行，
-        // 否则新行会在 loadSavedConnections 的去重里被删掉，token 也会挂在一个不存在的 UUID 上。
-        let resolved = ConnectionIdentity.resolveForSave(
-            name: displayName,
-            type: .plex,
-            host: endpoint.uri,
-            port: endpoint.port,
-            username: account?.username,
-            path: nil,
-            bookmarkData: nil,
-            in: context
-        )
-        let connection = resolved.connection
-        let connectionId = connection.id
-
+        let savedResult: (connection: SavedConnection, reused: Bool)
         do {
-            try PlexCredentialStore.saveToken(token, forConnectionId: connectionId)
-        } catch {
-            // 新建行尚未落库：避免没拿到 token 的空连接被后续无关的 save() 持久化。
-            if !resolved.reused {
-                context.delete(connection)
-            }
-            errorMessage = error.localizedDescription
-            return false
-        }
-
-        CloudSyncCoordinator.shared.markConnectionChanged(connection)
-        do {
+            savedResult = try AccountBackedConnectionSave.savePlexConnection(
+                name: displayName,
+                serverClientIdentifier: server.clientIdentifier,
+                endpointURI: endpoint.uri,
+                port: endpoint.port,
+                username: account?.username,
+                token: token,
+                alternateEndpoints: server.connections.map { (uri: $0.uri, port: $0.port) },
+                in: context
+            )
             try context.save()
         } catch {
-            if !resolved.reused {
-                context.delete(connection)
-                try? PlexCredentialStore.deleteToken(forConnectionId: connectionId)
-            }
             errorMessage = error.localizedDescription
             showError = true
             return false
         }
         CloudSyncCoordinator.shared.requestSync(
-            reason: resolved.reused ? "plex-connection-updated" : "plex-connection-created",
+            reason: savedResult.reused ? "plex-connection-updated" : "plex-connection-created",
             context: context
         )
 
         await loadSavedConnections()
-        guard let saved = savedConnections.first(where: { $0.id == connectionId }) else {
+        guard let saved = savedConnections.first(where: { $0.id == savedResult.connection.id }) else {
             errorMessage = L10n.tr("连接失败")
             return false
         }
@@ -729,18 +713,19 @@ final class ConnectionsViewModel: ObservableObject {
             return false
         }
 
+        let savedResult: (connection: SavedConnection, reused: Bool)
         do {
-            try PlexCredentialStore.saveToken(token, forConnectionId: connection.id)
-        } catch {
-            errorMessage = error.localizedDescription
-            return false
-        }
-
-        connection.host = endpoint.uri
-        connection.port = endpoint.port
-        connection.username = account?.username
-        CloudSyncCoordinator.shared.markConnectionChanged(connection)
-        do {
+            savedResult = try AccountBackedConnectionSave.savePlexConnection(
+                name: connection.name,
+                serverClientIdentifier: server.clientIdentifier,
+                endpointURI: endpoint.uri,
+                port: endpoint.port,
+                username: account?.username,
+                token: token,
+                alternateEndpoints: server.connections.map { (uri: $0.uri, port: $0.port) },
+                editing: connection,
+                in: context
+            )
             try context.save()
         } catch {
             errorMessage = error.localizedDescription
@@ -749,15 +734,14 @@ final class ConnectionsViewModel: ObservableObject {
         }
         CloudSyncCoordinator.shared.requestSync(reason: "plex-connection-relogin", context: context)
 
-        await resetCachedServiceAfterEditing(connection)
-        resetBrowserStateAfterEditing(connection)
-        connectionStatuses[connection.id] = .idle
-        connectionErrorMessages.removeValue(forKey: connection.id)
+        await resetCachedServiceAfterEditing(savedResult.connection)
+        resetBrowserStateAfterEditing(savedResult.connection)
+        connectionStatuses[savedResult.connection.id] = .idle
+        connectionErrorMessages.removeValue(forKey: savedResult.connection.id)
         errorMessage = ""
 
         await loadSavedConnections()
-        // 新地址可能与另一条更早的 Plex 行同身份，去重后本行会被删除；只继续使用仍可见的行。
-        guard let saved = savedConnections.first(where: { $0.id == connection.id }) else {
+        guard let saved = savedConnections.first(where: { $0.id == savedResult.connection.id }) else {
             errorMessage = L10n.tr("连接失败")
             return false
         }
@@ -808,18 +792,38 @@ final class ConnectionsViewModel: ObservableObject {
     func reauthenticateOAuthConnection(_ connection: SavedConnection) async -> Bool {
         guard connection.type.supportsOAuthLogin else { return false }
 
+        guard let context = modelContext else { return false }
+        let credential: OAuthCredential
         do {
-            let credential = try await OAuthCoordinator.shared.authenticate(type: connection.type)
-            try OAuthCredentialStore.save(credential, connectionId: connection.id)
+            credential = try await OAuthCoordinator.shared.authenticate(type: connection.type)
         } catch {
             errorMessage = error.localizedDescription
             return false
         }
 
-        connectionStatuses[connection.id] = .idle
-        connectionErrorMessages.removeValue(forKey: connection.id)
+        let saved: (connection: SavedConnection, reused: Bool)
+        do {
+            saved = try await AccountBackedConnectionSave.saveOAuthConnection(
+                name: connection.name,
+                type: connection.type,
+                credential: credential,
+                editing: connection,
+                in: context
+            )
+            try context.save()
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+        CloudSyncCoordinator.shared.requestSync(reason: "oauth-connection-updated", context: context)
+        await loadSavedConnections()
+        guard let row = savedConnections.first(where: { $0.id == saved.connection.id }) else {
+            return false
+        }
+        connectionStatuses[row.id] = .idle
+        connectionErrorMessages.removeValue(forKey: row.id)
         errorMessage = ""
-        return await connectAndScan(connection, showErrorAlert: true)
+        return await connectAndScan(row, showErrorAlert: true)
     }
 
     func deleteConnection(_ connection: SavedConnection) {
@@ -1305,6 +1309,14 @@ final class ConnectionsViewModel: ObservableObject {
         guard !isActivatingSyncedConnections else { return false }
         isActivatingSyncedConnections = true
         defer { isActivatingSyncedConnections = false }
+
+        if let context = modelContext {
+            let filled = await AccountKeyBackfill.fillMissingAccountKeys(in: context)
+            if filled > 0 {
+                try? context.save()
+                await loadSavedConnections()
+            }
+        }
 
         let hiddenIDs = modelContext.map { ConnectionVisibility.hiddenConnectionIDs(in: $0) } ?? []
         let newcomers = CloudSyncedConnectionActivation.unprocessedConnections(
