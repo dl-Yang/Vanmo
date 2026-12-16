@@ -7,81 +7,201 @@ struct LibraryView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var connectionsViewModel: ConnectionsViewModel
     @StateObject private var viewModel = LibraryViewModel()
+    @StateObject private var inlinePreviewController = HomeInlinePreviewController()
 
     @State private var syncToastMessage: String?
     @State private var selectedMediaItemID: UUID?
+    @State private var selectedDetailMediaItem: MediaItem?
+    @State private var selectedScannedShowRoute: ContinueWatchingScannedShowRoute?
+    @State private var selectedFolderDestination: HomeFolderDestination?
+    @State private var showFavoritesList = false
     @State private var showAllHistory = false
+    @State private var currentContinueWatchingIndex = 0
+    @State private var isPagerDragging = false
+    @State private var isContinueWatchingVisibleInScroll = true
+    @State private var isLibraryViewVisible = false
+    @State private var isUserScrolling = false
+    @State private var activeScrollObserverIDs: Set<UUID> = []
+    @State private var scrollSettleTask: Task<Void, Never>?
+    @State private var scrollOffset: CGFloat = 0
+    @State private var topSafeAreaInset: CGFloat = 0
+    @State private var screenHeight: CGFloat = 852
+
+    private let continueWatchingMaxPages = 5
+
+    private var visibleContinueWatchingItems: [MediaItem] {
+        Array(viewModel.recentlyPlayed.prefix(continueWatchingMaxPages))
+    }
+
+    private var currentContinueWatchingItem: MediaItem? {
+        let items = visibleContinueWatchingItems
+        guard !items.isEmpty else { return nil }
+        let safeIndex = min(max(currentContinueWatchingIndex, 0), items.count - 1)
+        return items[safeIndex]
+    }
+
+    private var hasContinueWatchingSection: Bool {
+        !visibleContinueWatchingItems.isEmpty
+    }
+
+    private var heroHeight: CGFloat {
+        max(500, min(620, screenHeight * 0.62))
+    }
+
+    private var inlineEligibilityKey: InlineEligibilityKey {
+        InlineEligibilityKey(
+            isLibraryEmpty: viewModel.isLibraryEmpty,
+            hasContinueWatching: hasContinueWatchingSection,
+            isLibraryViewVisible: isLibraryViewVisible,
+            scenePhase: scenePhase,
+            selectedTab: appState.selectedTab,
+            isPlayerPresented: appState.isPlayerPresented,
+            isContinueWatchingVisibleInScroll: isContinueWatchingVisibleInScroll,
+            isPagerDragging: isPagerDragging,
+            isUserScrolling: isUserScrolling,
+            currentIndex: currentContinueWatchingIndex,
+            recentIDs: viewModel.recentlyPlayed.map(\.id),
+            selectedMediaItemID: selectedMediaItemID,
+            selectedDetailMediaItemID: selectedDetailMediaItem?.id,
+            selectedScannedShowRouteID: selectedScannedShowRoute?.id,
+            selectedFolderDestinationID: selectedFolderDestination?.id,
+            showFavoritesList: showFavoritesList,
+            showAllHistory: showAllHistory,
+            pendingCredentialConnectionID: connectionsViewModel.pendingMissingCredentialConnection?.id
+        )
+    }
 
     var body: some View {
+        rootContent
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(item: $selectedMediaItemID) { itemID in
+                libraryNavigationDestination(for: itemID)
+            }
+            .navigationDestination(item: $selectedDetailMediaItem) { item in
+                MediaDetailView(item: item)
+            }
+            .navigationDestination(item: $selectedScannedShowRoute) { target in
+                ScannedShowDetailView(
+                    connection: target.connection,
+                    showTitle: target.showTitle,
+                    parentDirectory: target.parentDirectory
+                )
+            }
+            .navigationDestination(isPresented: $showFavoritesList) {
+                FavoritesListView()
+            }
+            .navigationDestination(item: $selectedFolderDestination) { destination in
+                folderDestination(folder: destination.folder, connection: destination.connection)
+            }
+            .navigationDestination(isPresented: $showAllHistory) {
+                LibraryContinueWatchingListView(
+                    items: viewModel.recentlyPlayed,
+                    onPlay: { appState.play($0) },
+                    onInspect: { item in
+                        showAllHistory = false
+                        openDetail(for: item)
+                    }
+                )
+            }
+            .onAppear {
+                isLibraryViewVisible = true
+                syncInlinePlaybackEligibility()
+            }
+            .onDisappear {
+                isLibraryViewVisible = false
+                scrollSettleTask?.cancel()
+                scrollSettleTask = nil
+                isUserScrolling = false
+                activeScrollObserverIDs.removeAll()
+                inlinePreviewController.stop(reason: "libraryDisappear")
+            }
+            .task {
+                viewModel.setModelContext(modelContext)
+                await connectionsViewModel.loadSavedConnections()
+                await viewModel.loadInitialSections(connections: connectionsViewModel.savedConnections)
+                viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
+                syncInlinePlaybackEligibility()
+            }
+            .onChange(of: appState.favoriteChangeCount) { _, _ in
+                Task {
+                    await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
+                }
+            }
+            .onChange(of: connectionsViewModel.librarySyncCompletionID) { _, newValue in
+                guard newValue > 0 else { return }
+                Task {
+                    await viewModel.refreshAfterLibrarySync(connections: connectionsViewModel.savedConnections)
+                    showSyncToast(L10n.tr("数据同步完成"))
+                    syncInlinePlaybackEligibility()
+                }
+            }
+            .onChange(of: appState.selectedTab) { _, newValue in
+                guard newValue == .library else { return }
+                viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
+                Task {
+                    await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
+                }
+            }
+            .onChange(of: appState.isPlayerPresented) { wasPresented, isPresented in
+                guard wasPresented, !isPresented else { return }
+                Task {
+                    await viewModel.refreshPlaybackProgressAfterDismiss(connections: connectionsViewModel.savedConnections)
+                    syncInlinePlaybackEligibility()
+                }
+            }
+            .onChange(of: inlineEligibilityKey) { _, _ in
+                syncInlinePlaybackEligibility()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .connectionLocalMediaWillDelete)) { notification in
+                guard let connectionId = notification.object as? UUID else { return }
+                inlinePreviewController.stop(reason: "connectionDelete")
+                viewModel.removeItems(forConnectionId: connectionId)
+                syncInlinePlaybackEligibility()
+            }
+#if DEBUG
+            .onReceive(NotificationCenter.default.publisher(for: DownloadHeroWalkFixtures.openDetailNotification)) { notification in
+                guard let itemID = notification.object as? UUID else { return }
+                inlinePreviewController.stop(reason: "debugOpenDetail")
+                selectedMediaItemID = itemID
+            }
+#endif
+    }
+
+    private var rootContent: some View {
         ZStack(alignment: .top) {
             CatDesign.bgObsidian
                 .ignoresSafeArea()
 
-            if !viewModel.isLibraryEmpty {
-                ambientBackdropLayer
-            } else {
+            if viewModel.isLibraryEmpty {
                 emptyAmbientHalo
             }
 
             mainContentLayer
 
+            if !viewModel.isLibraryEmpty {
+                floatingTopHeader
+                    .ignoresSafeArea(edges: .top)
+                    .zIndex(2)
+            }
+
             syncToastOverlay
         }
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationDestination(item: $selectedMediaItemID) { itemID in
-            libraryNavigationDestination(for: itemID)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.safeAreaInsets.top
+        } action: { inset in
+            topSafeAreaInset = inset
         }
-        .navigationDestination(isPresented: $showAllHistory) {
-            LibraryContinueWatchingListView(
-                items: viewModel.recentlyPlayed,
-                onPlay: { appState.play($0) },
-                onInspect: { selectedMediaItemID = $0.id }
-            )
-        }
-        .task {
-            viewModel.setModelContext(modelContext)
-            await connectionsViewModel.loadSavedConnections()
-            await viewModel.loadInitialSections(connections: connectionsViewModel.savedConnections)
-            viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
-        }
-        .onChange(of: appState.favoriteChangeCount) { _, _ in
-            Task {
-                await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { height in
+            if height > 100 {
+                screenHeight = height
             }
         }
-        .onChange(of: connectionsViewModel.librarySyncCompletionID) { _, newValue in
-            guard newValue > 0 else { return }
-            Task {
-                await viewModel.refreshAfterLibrarySync(connections: connectionsViewModel.savedConnections)
-                showSyncToast(L10n.tr("数据同步完成"))
-            }
-        }
-        .onChange(of: appState.selectedTab) { _, newValue in
-            guard newValue == .library else { return }
-            viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
-            Task {
-                await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
-            }
-        }
-        .onChange(of: appState.isPlayerPresented) { wasPresented, isPresented in
-            guard wasPresented, !isPresented else { return }
-            Task {
-                await viewModel.refreshPlaybackProgressAfterDismiss(connections: connectionsViewModel.savedConnections)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .connectionLocalMediaWillDelete)) { notification in
-            guard let connectionId = notification.object as? UUID else { return }
-            viewModel.removeItems(forConnectionId: connectionId)
-        }
-#if DEBUG
-        .onReceive(NotificationCenter.default.publisher(for: DownloadHeroWalkFixtures.openDetailNotification)) { notification in
-            guard let itemID = notification.object as? UUID else { return }
-            selectedMediaItemID = itemID
-        }
-#endif
     }
 
     @ViewBuilder
@@ -91,7 +211,28 @@ struct LibraryView: View {
         } else {
             ScrollView {
                 libraryContent
+                    .background {
+                        ScrollViewPanObserver { id, active in
+                            handleScrollGestureActive(observerID: id, active: active, reason: "verticalScrollPan")
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.frame(in: .named("libraryHomeScroll")).minY
+                    } action: { offset in
+                        let delta = abs(offset - scrollOffset)
+                        scrollOffset = offset
+                        if delta > 1.5 {
+                            if !isUserScrolling {
+                                isUserScrolling = true
+                                inlinePreviewController.handleUserScrollOrDragStarted(reason: "scrollOffsetMoved")
+                            }
+                            scheduleScrollSettledReset()
+                        }
+                    }
             }
+            .coordinateSpace(name: "libraryHomeScroll")
+            .scrollBounceBehavior(.always, axes: .vertical)
+            .ignoresSafeArea(edges: hasContinueWatchingSection ? .top : [])
             .scrollIndicators(.hidden)
         }
     }
@@ -106,32 +247,7 @@ struct LibraryView: View {
         }
     }
 
-    // MARK: - Ambient Backdrop (`01 · Home Media Library` & `15 · Empty Library State`)
-
-    private var ambientBackdropLayer: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topTrailing) {
-                heroBackdropFill(width: geo.size.width)
-
-                LinearGradient(
-                    stops: [
-                        .init(color: CatDesign.bgObsidian.opacity(0.25), location: 0),
-                        .init(color: CatDesign.bgObsidian.opacity(0.90), location: 0.65),
-                        .init(color: CatDesign.bgObsidian, location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 420)
-
-                CatAmberHalo(width: 170, height: 110, opacity: 0.20)
-                    .padding(.top, 86)
-                    .padding(.trailing, 30)
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
+    // MARK: - Ambient Backdrop (`15 · Empty Library State`)
 
     private var emptyAmbientHalo: some View {
         VStack {
@@ -143,45 +259,56 @@ struct LibraryView: View {
         .allowsHitTesting(false)
     }
 
-    private var heroBackdropURL: URL? {
-        if let hero = viewModel.featuredHeroItem {
-            return hero.backdropURL ?? hero.posterURL
-        }
-        return viewModel.recentlyPlayed.first?.backdropURL ?? viewModel.favorites.first?.posterURL
-    }
-
-    private func heroBackdropFill(width: CGFloat) -> some View {
-        Group {
-            if let url = heroBackdropURL {
-                KFImage(url)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Image("DefaultHeroBackdrop")
-                    .resizable()
-                    .scaledToFill()
-            }
-        }
-        .frame(width: width, height: 380)
-        .clipped()
-        .blur(radius: 20)
-        .opacity(0.24)
-    }
-
-    // MARK: - Library Content (`01 · Home Media Library`)
+    // MARK: - Library Content
 
     private var libraryContent: some View {
         LazyVStack(alignment: .leading, spacing: 22) {
-            topSearchAndStatusBar
-                .padding(.top, 10)
-
-            if let heroItem = viewModel.featuredHeroItem {
-                heroSection(item: heroItem)
-                    .padding(.top, 10)
-            }
-
-            if !viewModel.recentlyPlayed.isEmpty {
-                continueWatchingSection
+            if hasContinueWatchingSection {
+                ContinueWatchingHeroPager(
+                    items: visibleContinueWatchingItems,
+                    totalHistoryCount: viewModel.recentlyPlayed.count,
+                    heroHeight: heroHeight,
+                    topSafeAreaInset: topSafeAreaInset,
+                    scrollOffset: scrollOffset,
+                    inlineController: inlinePreviewController,
+                    resolvePosterURL: { item in
+                        viewModel.resolvedPortraitPosterURL(for: item, in: modelContext)
+                    },
+                    resolveLogoURL: { item in
+                        viewModel.resolvedLogoURL(for: item, in: modelContext)
+                    },
+                    loadCachedLogoURL: { item in
+                        await viewModel.loadCachedLogoURL(for: item)
+                    },
+                    onCurrentIndexChanged: { newIndex in
+                        currentContinueWatchingIndex = newIndex
+                    },
+                    onDraggingChanged: { dragging in
+                        isPagerDragging = dragging
+                        if dragging {
+                            inlinePreviewController.handlePagerDragStarted()
+                        }
+                    },
+                    onInspectDetail: { item in
+                        openDetail(for: item)
+                    },
+                    onPromoteToFullScreen: { item in
+                        promoteInlineToFullScreen(for: item)
+                    },
+                    onOpenAllHistory: {
+                        inlinePreviewController.stop(reason: "openAllHistory")
+                        showAllHistory = true
+                    }
+                )
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let frame = proxy.frame(in: .named("libraryHomeScroll"))
+                    return frame.minY > -60 && frame.maxY > max(topSafeAreaInset, 44) + 32
+                } action: { visible in
+                    isContinueWatchingVisibleInScroll = visible
+                }
+            } else {
+                Spacer()
+                    .frame(height: 58)
             }
 
             if viewModel.totalFavoritesCount > 0 {
@@ -217,159 +344,217 @@ struct LibraryView: View {
         connection.type == .emby || connection.type == .jellyfin
     }
 
-    // MARK: - Top Bar
+    // MARK: - Floating Top Header (No Sync Status Pill)
 
-    private var topSearchAndStatusBar: some View {
-        HStack(spacing: 10) {
+    private var floatingTopHeader: some View {
+        let headerTopPadding = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
+        let scrollProgress: CGFloat = hasContinueWatchingSection
+            ? min(max((-scrollOffset - 36) / 80, 0), 1)
+            : 1
+        let titleColor: Color = (hasContinueWatchingSection && scrollProgress < 0.5)
+            ? CatDesign.Cinema.textIvory
+            : CatDesign.textIvory
+
+        return HStack {
+            Text(L10n.tr("媒体库"))
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(titleColor)
+                .shadow(
+                    color: (hasContinueWatchingSection && scrollProgress < 0.5) ? .black.opacity(0.45) : .clear,
+                    radius: 8,
+                    y: 2
+                )
+
+            Spacer()
+
             Button {
 #if DEBUG
                 VanmoLogger.library.info("[Debug][Home] searchTap")
 #endif
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                inlinePreviewController.stop(reason: "openSearch")
                 withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
                     appState.focusSearch()
                 }
             } label: {
-                HStack(spacing: 9) {
-                    Image("CatSearchIcon")
-                        .renderingMode(.template)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 18, height: 18)
-                        .foregroundStyle(CatDesign.textMuted)
-
-                    Text(L10n.tr("搜索媒体库、文件..."))
-                        .font(.system(size: 13))
-                        .foregroundStyle(CatDesign.textMuted)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 42)
-                .catGlassCard(cornerRadius: CatDesign.radiusPill)
+                Image("CatSearchIcon")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(titleColor)
+                    .frame(width: 40, height: 40)
+                    .catLiquidGlass(
+                        in: Circle(),
+                        tint: Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.24),
+                        fallbackFill: CatDesign.surfaceGlassElevated,
+                        stroke: hasContinueWatchingSection && scrollProgress < 0.5
+                            ? Color.white.opacity(0.32)
+                            : CatDesign.strokeGlass,
+                        strokeWidth: 1
+                    )
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(L10n.tr("搜索"))
-
-            serverStatusPill
         }
         .padding(.horizontal, CatDesign.horizontalMargin)
-    }
-
-    private var syncedServerCount: Int {
-        connectionsViewModel.savedConnections.filter { connection in
-            guard serverErrorMessage(for: connection) == nil else { return false }
-            if usesServerCollectionAPI(connection) {
-                return !viewModel.homeVisibleFolders(for: connection.id).isEmpty
-            }
-            return !viewModel.homeVisibleScannedFolders(for: connection.id).isEmpty
-        }.count
-    }
-
-    private var serverStatusPill: some View {
-        let isSyncing = connectionsViewModel.librarySyncMessage != nil
-        let isActive = isSyncing || syncedServerCount > 0
-        let labelText = isSyncing
-            ? L10n.tr("同步中")
-            : L10n.tr("%d 已同步", syncedServerCount)
-
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            Task { await viewModel.refreshEmbyHome(connections: connectionsViewModel.savedConnections) }
-        } label: {
-            HStack(spacing: 8) {
-                if isActive {
-                    Image("CatEyeStatus")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 16, height: 8)
-                        .shadow(color: CatDesign.glowAmber.opacity(0.7), radius: 2.5)
-                } else {
-                    Circle()
-                        .fill(CatDesign.textDim)
-                        .frame(width: 6, height: 6)
-                }
-
-                Text(labelText)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CatDesign.textIvory)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 13)
-            .frame(height: 42)
-            .catGlassCard(cornerRadius: CatDesign.radiusPill, amberStroke: isActive)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(labelText)
-    }
-
-    // MARK: - Hero Section (`664:74`)
-
-    private func heroSection(item: MediaItem) -> some View {
-        let sourceLabel = viewModel.connectionName(for: item) ?? L10n.tr("本地库")
-        let featuredText = "\(L10n.tr("精选")) · \(sourceLabel.uppercased())"
-
-        return Button {
-            selectedMediaItemID = item.id
-        } label: {
-            CatHeroCard(
-                item: item,
-                featuredTag: featuredText
+        .padding(.top, headerTopPadding)
+        .padding(.bottom, 12)
+        .background(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: CatDesign.bgObsidian.opacity(0.96), location: 0.0),
+                    .init(color: CatDesign.bgObsidian.opacity(0.88), location: 0.72),
+                    .init(color: CatDesign.bgObsidian.opacity(0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
+            .frame(height: headerTopPadding + 70)
+            .opacity(scrollProgress)
+            .allowsHitTesting(false)
         }
-        .buttonStyle(CatScaleButtonStyle())
-        .padding(.top, 32)
-        .overlay(alignment: .topTrailing) {
-            Image("CatHeroLounging")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 144, height: 64)
-                .offset(x: -14, y: -4)
-                .allowsHitTesting(false)
-        }
-        .padding(.horizontal, CatDesign.horizontalMargin)
     }
 
-    // MARK: - Continue Watching (`664:95`)
+    // MARK: - Inline Preview Coordination & Routing
 
-    private var continueWatchingSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CatSectionHeader(title: L10n.tr("继续观看"), showSeeAll: true) {
-                showAllHistory = true
+    private func handleScrollGestureActive(observerID: UUID, active: Bool, reason: String) {
+        if active {
+            activeScrollObserverIDs.insert(observerID)
+            scrollSettleTask?.cancel()
+            scrollSettleTask = nil
+            if !isUserScrolling {
+                isUserScrolling = true
+                inlinePreviewController.handleUserScrollOrDragStarted(reason: reason)
             }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
-                    ForEach(viewModel.recentlyPlayed) { item in
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            appState.play(item)
-                        } label: {
-                            CatContinueWatchingCard(item: item)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button {
-                                selectedMediaItemID = item.id
-                            } label: {
-                                Label(L10n.tr("查看详情"), systemImage: "info.circle")
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, CatDesign.horizontalMargin)
-                .padding(.bottom, 4)
-            }
-            .scrollClipDisabled()
+        } else {
+            activeScrollObserverIDs.remove(observerID)
+            scheduleScrollSettledReset()
         }
+    }
+
+    private func scheduleScrollSettledReset() {
+        scrollSettleTask?.cancel()
+        scrollSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled else { return }
+            if activeScrollObserverIDs.isEmpty {
+                isUserScrolling = false
+            }
+        }
+    }
+
+    private func syncInlinePlaybackEligibility() {
+        let isEligible = !viewModel.isLibraryEmpty
+            && hasContinueWatchingSection
+            && isLibraryViewVisible
+            && scenePhase == .active
+            && appState.selectedTab == .library
+            && !appState.isPlayerPresented
+            && isContinueWatchingVisibleInScroll
+            && !isPagerDragging
+            && !isUserScrolling
+            && selectedMediaItemID == nil
+            && selectedDetailMediaItem == nil
+            && selectedScannedShowRoute == nil
+            && selectedFolderDestination == nil
+            && !showFavoritesList
+            && !showAllHistory
+            && connectionsViewModel.pendingMissingCredentialConnection == nil
+
+        inlinePreviewController.updateEligibility(
+            currentItem: currentContinueWatchingItem,
+            isEligible: isEligible,
+            modelContext: modelContext
+        )
+    }
+
+    private func promoteInlineToFullScreen(for item: MediaItem) {
+        guard !appState.isPlayerPresented else { return }
+        if let activeVM = inlinePreviewController.detachForFullScreenPromotion(),
+           activeVM.itemForPresentation.id == item.id {
+            appState.playPromotingInline(activeVM)
+        } else {
+            inlinePreviewController.stop(reason: "fallbackPlay")
+            appState.play(item)
+        }
+    }
+
+    private func openDetail(for item: MediaItem) {
+        inlinePreviewController.stop(reason: "openDetail")
+        if item.mediaType == .tvEpisode {
+            if let showItem = resolveSeriesDetailItem(for: item) {
+                selectedDetailMediaItem = showItem
+                return
+            }
+            if let scannedTarget = resolveScannedShowTarget(for: item) {
+                selectedScannedShowRoute = scannedTarget
+                return
+            }
+        }
+        selectedDetailMediaItem = item
+    }
+
+    private func resolveSeriesDetailItem(for episode: MediaItem) -> MediaItem? {
+        guard let seriesId = episode.seriesId,
+              let connectionId = episode.sourceConnectionId else {
+            return nil
+        }
+
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate {
+                $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+            }
+        )
+        if let storedShow = (try? modelContext.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow }) {
+            return storedShow
+        }
+
+        let showItem = MediaItem(
+            title: episode.showTitle ?? episode.title,
+            fileURL: URL(string: "vanmo://series/\(seriesId)") ?? episode.fileURL,
+            mediaType: .tvShow,
+            fileSize: episode.fileSize
+        )
+        showItem.posterURL = viewModel.resolvedPortraitPosterURL(for: episode, in: modelContext)
+        showItem.backdropURL = episode.backdropURL
+        showItem.serverId = seriesId
+        showItem.seriesId = seriesId
+        showItem.sourceConnectionId = connectionId
+        showItem.showTitle = episode.showTitle
+        showItem.year = episode.year
+        showItem.genres = episode.genres
+        showItem.overview = episode.overview
+        showItem.rating = episode.rating
+        showItem.isProgressCloudSynced = episode.isProgressCloudSynced
+        showItem.isFavoriteCloudSynced = episode.isFavoriteCloudSynced
+        return showItem
+    }
+
+    private func resolveScannedShowTarget(for episode: MediaItem) -> ContinueWatchingScannedShowRoute? {
+        guard let connectionId = episode.sourceConnectionId,
+              let showTitle = episode.showTitle,
+              !showTitle.isEmpty,
+              let connection = connectionsViewModel.savedConnections.first(where: { $0.id == connectionId }),
+              !usesServerCollectionAPI(connection),
+              connection.type != .plex else {
+            return nil
+        }
+
+        return ContinueWatchingScannedShowRoute(
+            connection: connection,
+            showTitle: showTitle,
+            parentDirectory: ScannedShowGrouping.parentDirectory(for: episode)
+        )
     }
 
     // MARK: - Favorites Stacked Section
 
     private var favoritesStackedSection: some View {
-        NavigationLink {
-            FavoritesListView()
+        Button {
+            inlinePreviewController.stop(reason: "openFavorites")
+            showFavoritesList = true
         } label: {
             CatHomeFavoritesCard(
                 entries: viewModel.favorites.prefix(3).map(\.posterURL),
@@ -405,6 +590,11 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, CatDesign.horizontalMargin)
                 .padding(.bottom, 4)
+                .background {
+                    ScrollViewPanObserver { id, active in
+                        handleScrollGestureActive(observerID: id, active: active, reason: "bookmarkScrollPan")
+                    }
+                }
             }
             .scrollClipDisabled()
         }
@@ -520,8 +710,9 @@ struct LibraryView: View {
 
                 CatStretchingDivider()
 
-                NavigationLink {
-                    folderDestination(folder: folder, connection: connection)
+                Button {
+                    inlinePreviewController.stop(reason: "openFolder")
+                    selectedFolderDestination = HomeFolderDestination(folder: folder, connection: connection)
                 } label: {
                     Text(L10n.tr("查看全部"))
                         .font(.system(size: 11, weight: .medium))
@@ -575,6 +766,11 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, CatDesign.horizontalMargin)
                 .padding(.bottom, 4)
+                .background {
+                    ScrollViewPanObserver { id, active in
+                        handleScrollGestureActive(observerID: id, active: active, reason: "folderRowScrollPan")
+                    }
+                }
             }
             .scrollClipDisabled()
         }
@@ -764,130 +960,53 @@ private struct CatEmptyLibraryCanvas: View {
     }
 }
 
-private struct CatHeroCard: View {
-    let item: MediaItem
-    let featuredTag: String
+private struct InlineEligibilityKey: Equatable {
+    let isLibraryEmpty: Bool
+    let hasContinueWatching: Bool
+    let isLibraryViewVisible: Bool
+    let scenePhase: ScenePhase
+    let selectedTab: AppTab
+    let isPlayerPresented: Bool
+    let isContinueWatchingVisibleInScroll: Bool
+    let isPagerDragging: Bool
+    let isUserScrolling: Bool
+    let currentIndex: Int
+    let recentIDs: [UUID]
+    let selectedMediaItemID: UUID?
+    let selectedDetailMediaItemID: UUID?
+    let selectedScannedShowRouteID: UUID?
+    let selectedFolderDestinationID: UUID?
+    let showFavoritesList: Bool
+    let showAllHistory: Bool
+    let pendingCredentialConnectionID: UUID?
+}
 
-    private var metaLine: String {
-        var parts: [String] = []
-        if let year = item.year { parts.append("\(year)") }
-        if let genre = item.genres.first { parts.append(genre) }
-        if item.duration > 0 { parts.append(item.duration.shortDuration) }
-        if let dr = item.dynamicRange, !dr.isEmpty { parts.append(dr) }
-        return parts.joined(separator: " · ")
+private struct HomeFolderDestination: Identifiable, Hashable {
+    let id = UUID()
+    let folder: CollectionFolder
+    let connection: SavedConnection
+
+    static func == (lhs: HomeFolderDestination, rhs: HomeFolderDestination) -> Bool {
+        lhs.id == rhs.id
     }
 
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            heroArtwork
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+    }
+}
 
-            LinearGradient(
-                stops: [
-                    .init(color: CatDesign.catSilhouette.opacity(0.13), location: 0),
-                    .init(color: CatDesign.catSilhouette.opacity(0.50), location: 0.45),
-                    .init(color: CatDesign.catSilhouette.opacity(0.95), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+private struct ContinueWatchingScannedShowRoute: Identifiable, Hashable {
+    let id = UUID()
+    let connection: SavedConnection
+    let showTitle: String
+    let parentDirectory: String
 
-            VStack(alignment: .leading, spacing: 0) {
-                featuredPill
-                Spacer(minLength: 0)
-                heroFooter
-            }
-            .padding(16)
-        }
-        .frame(height: 190)
-        .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: CatDesign.radiusSquircleLg, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: CatDesign.radiusSquircleLg, style: .continuous)
-                .strokeBorder(CatDesign.strokeGlass, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 12)
+    static func == (lhs: ContinueWatchingScannedShowRoute, rhs: ContinueWatchingScannedShowRoute) -> Bool {
+        lhs.id == rhs.id
     }
 
-    private var heroArtwork: some View {
-        GeometryReader { proxy in
-            KFImage(item.backdropURL ?? item.posterURL)
-                .placeholder {
-                    ZStack {
-                        CatDesign.mediaPlaceholder
-                        Image(systemName: item.mediaType.icon)
-                            .font(.largeTitle)
-                            .foregroundStyle(CatDesign.Cinema.textMuted.opacity(0.35))
-                    }
-                }
-                .fade(duration: 0.25)
-                .resizable()
-                .scaledToFill()
-                .frame(width: proxy.size.width, height: proxy.size.height)
-                .clipped()
-        }
-    }
-
-    private var featuredPill: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(CatDesign.glowAmber)
-                .frame(width: 6, height: 6)
-
-            Text(featuredTag)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(CatDesign.Cinema.textIvory)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(CatDesign.Cinema.surfaceGlass, in: Capsule())
-        .overlay(Capsule().strokeBorder(CatDesign.Cinema.strokeGlass, lineWidth: 0.75))
-    }
-
-    private var heroFooter: some View {
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.displayTitle)
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(CatDesign.Cinema.textIvory)
-                    .lineLimit(1)
-
-                if !metaLine.isEmpty {
-                    Text(metaLine)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(CatDesign.Cinema.textMuted)
-                        .lineLimit(1)
-                }
-
-                HStack(spacing: 6) {
-                    if let rating = item.rating, rating > 0 {
-                        Text(String(format: "★ %.1f", rating))
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(CatDesign.glowAmber)
-
-                        Text(L10n.tr("· 点击查看详情"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(CatDesign.Cinema.textMuted)
-                            .lineLimit(1)
-                    } else {
-                        Text(L10n.tr("点击查看详情"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(CatDesign.Cinema.textMuted)
-                            .lineLimit(1)
-                    }
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            Text(L10n.tr("详情 ›"))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(CatDesign.glowAmber)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(CatDesign.Cinema.surfaceGlass, in: Capsule())
-                .overlay(Capsule().strokeBorder(CatDesign.Cinema.strokeAmber, lineWidth: 1))
-        }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
     }
 }
 

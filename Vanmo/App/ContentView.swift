@@ -244,6 +244,7 @@ private struct PlayerPresentationModifier: ViewModifier {
             .background {
                 LandscapePlayerPresenter(
                     item: appState.currentPlayingItem,
+                    promotedViewModel: appState.promotedPlayerViewModel,
                     isPresented: appState.isPlayerPresented,
                     modelContext: modelContext,
                     onDismiss: { appState.stopPlayback() }

@@ -32,6 +32,11 @@ private enum InteractiveScrubPhase {
     case finishing
 }
 
+enum PlaybackPresentationMode: Equatable {
+    case inlinePreview
+    case fullScreen
+}
+
 @MainActor
 final class PlayerViewModel: ObservableObject {
     @AppStorage("subtitle.autoLoad") private var subtitleAutoLoad = true
@@ -48,6 +53,13 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var currentEpisodeID: String?
     @Published private(set) var isPictureInPictureActive = false
     @Published private(set) var vplayerRenderRevision: UInt64 = 0
+    @Published private(set) var vplayerSurfaceSyncRevision: UInt64 = 0
+    @Published private(set) var presentationMode: PlaybackPresentationMode
+    @Published private(set) var isMuted: Bool
+    @Published private(set) var hasRenderedFrame: Bool = false
+
+    var isInlinePreview: Bool { presentationMode == .inlinePreview }
+    var itemForPresentation: MediaItem { item }
 
     @Published var config = PlayerConfig()
     @Published var subtitleStyle = SubtitleStyle() {
@@ -140,6 +152,9 @@ final class PlayerViewModel: ObservableObject {
     private var pendingPrefetchStart: TimeInterval?
     private var didStopPlaybackResources = false
     private var hasPreparedPlayback = false
+    private var didCompleteFullScreenSetup = false
+    private var hasStartedLoadPipeline = false
+    private var pendingUnsettledTranscodeURL: URL?
     private var liveRetryCount = 0
     private let externalSubtitleManager = SubtitleManager()
     private var subtitleDiscoveryTask: Task<Void, Never>?
@@ -260,13 +275,23 @@ final class PlayerViewModel: ObservableObject {
         return episodeGroups.first { $0.seasonNumber == season }?.episodes ?? []
     }
 
-    init(item: MediaItem) {
+    init(item: MediaItem, mode: PlaybackPresentationMode = .fullScreen) {
         self.item = item
+        self.presentationMode = mode
+        self.isMuted = (mode == .inlinePreview)
         self.subtitleStyle = SubtitleStylePreferences.load()
-        VanmoLogger.player.info("[PlayerVM] init, file: \(item.fileURL.lastPathComponent), URL: \(item.fileURL.safePlaybackLogDescription)")
-        self.engine = PlayerEngineFactory.engine(for: item.fileURL)
+        VanmoLogger.player.info("[PlayerVM] init mode=\(mode == .inlinePreview ? "inline" : "fullScreen"), file: \(item.fileURL.lastPathComponent), URL: \(item.fileURL.safePlaybackLogDescription)")
+        self.engine = PlayerEngineFactory.engine(
+            for: item.fileURL,
+            ambientAudioSession: mode == .inlinePreview,
+            pictureInPictureAllowed: mode != .inlinePreview
+        )
+        if mode == .inlinePreview {
+            self.config.volume = 0
+        }
         VanmoLogger.player.info("[PlayerVM] engine type: \(self.engine.engineType == .avFoundation ? "AVFoundation" : "VPlayer")")
         setupBindings()
+        applyAudioAndPiPPolicyToEngine()
     }
 
     // MARK: - Engine Access
@@ -424,15 +449,36 @@ final class PlayerViewModel: ObservableObject {
             }
             .store(in: &engineCancellables)
 
+        engine.hasRenderedFramePublisher
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] rendered in
+                self?.hasRenderedFrame = rendered
+            }
+            .store(in: &engineCancellables)
+
         if let vpEngine = engine as? VPlayerEngine {
             vpEngine.pictureInPictureActivePublisher
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
-                .assign(to: &$isPictureInPictureActive)
+                .sink { [weak self] active in
+                    self?.isPictureInPictureActive = active
+                }
+                .store(in: &engineCancellables)
             vpEngine.renderRevisionPublisher
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
-                .assign(to: &$vplayerRenderRevision)
+                .sink { [weak self] rev in
+                    self?.vplayerRenderRevision = rev
+                }
+                .store(in: &engineCancellables)
+            vpEngine.surfaceSyncPublisher
+                .removeDuplicates()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] syncRev in
+                    self?.vplayerSurfaceSyncRevision = syncRev
+                }
+                .store(in: &engineCancellables)
         }
     }
 
@@ -446,14 +492,38 @@ final class PlayerViewModel: ObservableObject {
         }
 #endif
         if needsAV == (engine is AVPlayerEngine) { return }
-        engine.stop()
         engineCancellables.removeAll()
-        engine = needsAV ? AVPlayerEngine() : VPlayerEngine()
+        isPictureInPictureActive = false
+        vplayerRenderRevision = 0
+        vplayerSurfaceSyncRevision = 0
+        hasRenderedFrame = false
+        engine.stop()
+        engine = needsAV
+            ? AVPlayerEngine(ambientAudioSession: isInlinePreview && isMuted)
+            : VPlayerEngine(pictureInPictureAllowed: !isInlinePreview)
         bindEngine()
+        applyAudioAndPiPPolicyToEngine()
+        if let vpEngine = engine as? VPlayerEngine {
+            vpEngine.setScaleMode(config.scaleMode)
+        }
+        objectWillChange.send()
 #if DEBUG
         let name = needsAV ? "AVPlayer" : "VPlayer"
         VanmoLogger.player.info("[Debug][Player] event=videoQualityEngine engine=\(name, privacy: .public) path=\(url.safePlaybackLogDescription, privacy: .public)")
 #endif
+    }
+
+    private func applyAudioAndPiPPolicyToEngine() {
+        let effectiveMuted = isMuted
+        if let avEngine = engine as? AVPlayerEngine {
+            avEngine.setAmbientAudioSession(isInlinePreview && effectiveMuted)
+            avEngine.setMuted(effectiveMuted)
+            avEngine.setVolume(effectiveMuted ? 0 : max(config.volume, 0.01))
+        } else if let vpEngine = engine as? VPlayerEngine {
+            vpEngine.setMuted(effectiveMuted)
+            vpEngine.setPlaybackVolume(effectiveMuted ? 0 : max(config.volume, 0.01))
+            vpEngine.setPictureInPictureAllowed(!isInlinePreview)
+        }
     }
 
     // MARK: - Lifecycle
@@ -507,6 +577,86 @@ final class PlayerViewModel: ObservableObject {
             VanmoLogger.player.info("[Debug][Player] load failed domain=\(domain, privacy: .public) code=\(code, privacy: .public) ext=\(ext, privacy: .public) isFile=\(isFile, privacy: .public)")
 #endif
             playbackState = .error(error.localizedDescription)
+        }
+    }
+
+    func startInlinePreview(modelContext: ModelContext? = nil) async {
+        self.modelContext = modelContext
+        applyAudioAndPiPPolicyToEngine()
+        VanmoLogger.player.info("[PlayerVM] startInlinePreview, file: \(self.item.fileURL.lastPathComponent)")
+        do {
+            try await loadAndPlayCurrentItem()
+        } catch is CancellationError {
+            return
+        } catch {
+            VanmoLogger.player.info("[PlayerVM] inline preview failed silently: \(error.localizedDescription)")
+            stopPlaybackResources(force: true)
+            playbackState = .error(error.localizedDescription)
+        }
+    }
+
+    func stopInlinePreview() {
+        stopPlaybackResources(force: true)
+    }
+
+    func toggleMute() {
+        setMuted(!isMuted)
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+        if !muted, config.volume <= 0.01 {
+            config.volume = 1.0
+        }
+        applyAudioAndPiPPolicyToEngine()
+    }
+
+    func promoteToFullScreen() {
+        guard isInlinePreview else { return }
+        presentationMode = .fullScreen
+        setMuted(false)
+        applyAudioAndPiPPolicyToEngine()
+        controlsVisible = true
+        scheduleHideControls()
+        guard hasPreparedPlayback, !didCompleteFullScreenSetup else { return }
+        completeFullScreenPromotionIfNeeded()
+    }
+
+    func onFullScreenPromotedAppear(modelContext: ModelContext? = nil) async {
+        self.modelContext = modelContext
+        if isInlinePreview {
+            promoteToFullScreen()
+        } else if hasPreparedPlayback, !didCompleteFullScreenSetup {
+            completeFullScreenPromotionIfNeeded()
+        }
+        if !hasStartedLoadPipeline {
+            await onAppear(modelContext: modelContext)
+            return
+        }
+        await loadEpisodesIfNeeded(modelContext: modelContext)
+    }
+
+    private func completeFullScreenPromotionIfNeeded() {
+        guard !isInlinePreview, hasPreparedPlayback, !didCompleteFullScreenSetup else { return }
+        didCompleteFullScreenSetup = true
+        let generation = mediaGeneration
+        startNowPlaying()
+        preparePlaybackSession()
+        if let unsettled = pendingUnsettledTranscodeURL {
+            playbackSession?.trackUnsettledTranscode(unsettled)
+            pendingUnsettledTranscodeURL = nil
+        }
+        playbackSession?.playbackURLDidChange(activePlaybackURL)
+        let reportPosition = currentTime
+        Task {
+            guard generation == mediaGeneration else { return }
+            await playbackSession?.started(position: reportPosition)
+            if let originalURL = directPlaybackURL {
+                await updateDynamicRangeIfNeeded(for: originalURL)
+            }
+        }
+        if let originalURL = directPlaybackURL {
+            scheduleExternalSubtitleDiscovery(for: originalURL, generation: generation)
         }
     }
 
@@ -580,6 +730,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func loadAndPlayCurrentItem() async throws {
+        hasStartedLoadPipeline = true
+        pendingUnsettledTranscodeURL = nil
         subtitleDiscoveryTask?.cancel()
         subtitleDiscoveryTask = nil
         externalSubtitleCueTask?.cancel()
@@ -755,24 +907,31 @@ final class PlayerViewModel: ObservableObject {
         await applyPreferredSubtitleIfNeeded(generation: generation)
         guard generation == mediaGeneration else { return }
         VanmoLogger.player.info("[PlayerVM] calling engine.play()")
+        applyAudioAndPiPPolicyToEngine()
         engine.play()
-        startNowPlaying()
         notePrefetchPlayheadIfNeeded(time: currentTime, force: true)
         VanmoLogger.player.info("[PlayerVM] engine.play() called, state: \(String(describing: self.playbackState))")
         VanmoLogger.player.info("[PlayerVM] audio tracks: \(self.audioTracks.count), subtitle tracks: \(self.subtitleTracks.count)")
         loadChapters()
-        preparePlaybackSession()
-        if let failedTranscodeURL {
-            playbackSession?.trackUnsettledTranscode(failedTranscodeURL)
+        if !isInlinePreview {
+            didCompleteFullScreenSetup = true
+            startNowPlaying()
+            preparePlaybackSession()
+            if let failedTranscodeURL {
+                playbackSession?.trackUnsettledTranscode(failedTranscodeURL)
+            }
+            playbackSession?.playbackURLDidChange(activePlaybackURL)
+            let reportPosition = currentTime > 0.1 ? currentTime : (startPosition?.seconds ?? 0)
+            Task {
+                guard generation == mediaGeneration else { return }
+                await playbackSession?.started(position: reportPosition)
+                await updateDynamicRangeIfNeeded(for: originalURL)
+            }
+            scheduleExternalSubtitleDiscovery(for: originalURL, generation: generation)
+        } else {
+            didCompleteFullScreenSetup = false
+            pendingUnsettledTranscodeURL = failedTranscodeURL
         }
-        playbackSession?.playbackURLDidChange(activePlaybackURL)
-        let reportPosition = currentTime > 0.1 ? currentTime : (startPosition?.seconds ?? 0)
-        Task {
-            guard generation == mediaGeneration else { return }
-            await playbackSession?.started(position: reportPosition)
-            await updateDynamicRangeIfNeeded(for: originalURL)
-        }
-        scheduleExternalSubtitleDiscovery(for: originalURL, generation: generation)
     }
 
     /// Keeps the embedded tracks current at completion; a quality reload may have replaced the engine.
@@ -1144,6 +1303,7 @@ final class PlayerViewModel: ObservableObject {
 
     private func startNowPlaying() {
         #if os(iOS)
+        guard !isInlinePreview else { return }
         nowPlaying.onPlay = { [weak self] in
             guard let self, self.playbackState != .playing else { return }
             self.togglePlayPause()
@@ -1171,6 +1331,7 @@ final class PlayerViewModel: ObservableObject {
 
     private func publishNowPlaying(force: Bool) {
         #if os(iOS)
+        guard !isInlinePreview else { return }
         let now = CFAbsoluteTimeGetCurrent()
         if !force, now - lastNowPlayingPublish < 1 { return }
         lastNowPlayingPublish = now
@@ -1205,8 +1366,10 @@ final class PlayerViewModel: ObservableObject {
     func setVolume(_ value: Float) {
         let clamped = max(0, min(1, value))
         config.volume = clamped
-        avPlayer?.volume = clamped
-        (engine as? VPlayerEngine)?.setPlaybackVolume(clamped)
+        if clamped > 0.01, isMuted {
+            isMuted = false
+        }
+        applyAudioAndPiPPolicyToEngine()
     }
 
     func setVideoQuality(_ quality: PlaybackVideoQuality) {
@@ -2954,6 +3117,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func saveProgress() {
+        guard !isInlinePreview else { return }
         guard let result = PlaybackProgressPersistence.persistProgress(
             for: item,
             position: currentTime,
@@ -2974,13 +3138,14 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func preparePlaybackSession() {
+        guard !isInlinePreview else { return }
         let snapshot = try? MediaServerConnectionResolver.snapshot(for: item, in: modelContext)
         playbackSession = EmbyPlaybackSession(item: item, connection: snapshot)
         didReportWatchedToServer = false
     }
 
     private func reportPlaybackTimeUpdate(at time: TimeInterval) {
-        guard playbackSession?.isEnabled == true else { return }
+        guard !isInlinePreview, playbackSession?.isEnabled == true else { return }
         let isPaused = playbackState == .paused
         Task {
             await playbackSession?.progress(

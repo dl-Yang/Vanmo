@@ -683,7 +683,8 @@ struct MediaDetailView: View {
             storedItem.isFavorite = isFavorite
             return storedItem
         }
-        if isFavorite, item.modelContext == nil {
+        // 未入库的 `vanmo://series/...` 临时展示项不插入 LocalStore，避免污染本地目录。
+        if isFavorite, item.modelContext == nil, !(item.mediaType == .tvShow && item.fileURL.scheme == "vanmo") {
             modelContext.insert(item)
         }
         return item
@@ -715,7 +716,8 @@ struct MediaDetailView: View {
             storedItem.lastPlayedAt = lastPlayedAt
             return storedItem
         }
-        if item.modelContext == nil {
+        // 未入库的 `vanmo://series/...` 临时展示项不插入 LocalStore，避免产生不可播的幽灵历史条目。
+        if item.modelContext == nil, !(item.mediaType == .tvShow && item.fileURL.scheme == "vanmo") {
             modelContext.insert(item)
         }
         return item

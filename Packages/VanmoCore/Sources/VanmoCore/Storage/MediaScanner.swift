@@ -463,6 +463,7 @@ public actor MediaScanner {
         item.year = serverItem.year
         item.overview = serverItem.overview
         item.posterURL = serverItem.posterURL
+        item.seriesPosterURL = serverItem.seriesPosterURL
         item.backdropURL = serverItem.backdropURL
         item.logoURL = serverItem.logoURL
         item.rating = serverItem.rating

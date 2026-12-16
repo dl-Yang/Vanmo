@@ -20,6 +20,7 @@ struct PlayerView: View {
     @State private var playbackStalled = false
     @State private var isClosingPlayer = false
     @State private var suppressEntranceAnimation = true
+    private let isPromotedFromInline: Bool
     private let onClose: (() -> Void)?
 
     private var isPipActive: Bool {
@@ -32,7 +33,14 @@ struct PlayerView: View {
     }
 
     init(item: MediaItem, onClose: (() -> Void)? = nil) {
-        _viewModel = StateObject(wrappedValue: PlayerViewModel(item: item))
+        _viewModel = StateObject(wrappedValue: PlayerViewModel(item: item, mode: .fullScreen))
+        self.isPromotedFromInline = false
+        self.onClose = onClose
+    }
+
+    init(viewModel: PlayerViewModel, onClose: (() -> Void)? = nil) {
+        _viewModel = StateObject(wrappedValue: viewModel)
+        self.isPromotedFromInline = true
         self.onClose = onClose
     }
 
@@ -191,7 +199,13 @@ struct PlayerView: View {
             }
 #endif
         }
-        .task { await viewModel.onAppear(modelContext: modelContext) }
+        .task {
+            if isPromotedFromInline {
+                await viewModel.onFullScreenPromotedAppear(modelContext: modelContext)
+            } else {
+                await viewModel.onAppear(modelContext: modelContext)
+            }
+        }
 #if DEBUG
         .task { await runDebugPlayerScriptIfNeeded() }
 #endif
@@ -316,6 +330,7 @@ struct PlayerView: View {
                 player: vpEngine.player,
                 scaleMode: viewModel.config.scaleMode,
                 renderRevision: viewModel.vplayerRenderRevision,
+                surfaceSyncRevision: viewModel.vplayerSurfaceSyncRevision,
                 isPictureInPictureActive: isPipActive
             )
                 .ignoresSafeArea()
@@ -990,16 +1005,19 @@ struct VerticalGestureHUD: View {
 struct AVPlayerVideoLayer: UIViewRepresentable {
     let player: AVPlayer
     let scaleMode: VideoScaleMode
-    @ObservedObject var pictureInPicture: PlayerPictureInPictureController
+    var pictureInPicture: PlayerPictureInPictureController? = nil
+    var isTransparentBackground: Bool = false
 
     func makeUIView(context: Context) -> PlayerUIView {
         PlayerUIView()
     }
 
     func updateUIView(_ uiView: PlayerUIView, context: Context) {
+        uiView.backgroundColor = isTransparentBackground ? .clear : .black
+        uiView.isOpaque = !isTransparentBackground
         uiView.playerLayer.player = player
         uiView.playerLayer.videoGravity = scaleMode.avLayerVideoGravity
-        pictureInPicture.configure(with: uiView.playerLayer)
+        pictureInPicture?.configure(with: uiView.playerLayer)
     }
 }
 
@@ -1133,7 +1151,7 @@ private struct QualityHoldFrame: View {
     }
 }
 
-private extension VideoScaleMode {
+extension VideoScaleMode {
     var avLayerVideoGravity: AVLayerVideoGravity {
         switch self {
         case .fit:
@@ -1706,16 +1724,21 @@ private struct PlayerGestureOverlay: UIViewRepresentable {
     }
 }
 
-private struct ScreenEdgeLoadingLight: View {
+private struct ItemEdgeLoadingLight: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startDate = Date()
+
+    var cornerRadius: CGFloat
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             let phase = reduceMotion ? 0 : Self.phase(since: startDate, at: timeline.date)
-            EdgeLoadingGlowStroke(phase: phase, cornerRadius: Self.cornerRadius)
+            EdgeLoadingGlowStroke(
+                phase: phase,
+                topCornerRadius: cornerRadius,
+                bottomCornerRadius: cornerRadius
+            )
         }
-        .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -1725,6 +1748,13 @@ private struct ScreenEdgeLoadingLight: View {
         let elapsed = max(0, date.timeIntervalSince(start))
         return CGFloat(elapsed.truncatingRemainder(dividingBy: period) / period)
     }
+}
+
+private struct ScreenEdgeLoadingLight: View {
+    var body: some View {
+        ItemEdgeLoadingLight(cornerRadius: Self.cornerRadius)
+            .ignoresSafeArea()
+    }
 
     private static var cornerRadius: CGFloat {
         UIDevice.current.userInterfaceIdiom == .pad ? 18 : 55
@@ -1733,7 +1763,8 @@ private struct ScreenEdgeLoadingLight: View {
 
 private struct EdgeLoadingGlowStroke: View {
     var phase: CGFloat
-    var cornerRadius: CGFloat
+    var topCornerRadius: CGFloat
+    var bottomCornerRadius: CGFloat
 
     private static let coreWidth: CGFloat = 1.0
     private static let inset: CGFloat = coreWidth / 2 + 2.5
@@ -1763,9 +1794,16 @@ private struct EdgeLoadingGlowStroke: View {
         Canvas { context, size in
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: Self.inset, dy: Self.inset)
             guard rect.width > 4, rect.height > 4 else { return }
-            let concentricRadius = max(0, cornerRadius - Self.inset)
-            let radius = min(concentricRadius, min(rect.width, rect.height) / 2)
-            let path = Path(roundedRect: rect, cornerRadius: radius, style: .continuous)
+            let maxRadius = min(rect.width, rect.height) / 2
+            let topR = min(max(0, topCornerRadius - Self.inset), maxRadius)
+            let botR = min(max(0, bottomCornerRadius - Self.inset), maxRadius)
+            let radii = RectangleCornerRadii(
+                topLeading: topR,
+                bottomLeading: botR,
+                bottomTrailing: botR,
+                topTrailing: topR
+            )
+            let path = Path(roundedRect: rect, cornerRadii: radii, style: .continuous)
             let center = CGPoint(x: rect.midX, y: rect.midY)
             // Anchor the white peak near the top-left corner at phase == 0 and sweep clockwise along the full perimeter.
             let angle = Angle(radians: Double(phase) * 2 * .pi + Self.initialAngleOffsetRadians)

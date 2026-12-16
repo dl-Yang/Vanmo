@@ -75,6 +75,7 @@ protocol PlayerEngine: AnyObject {
     func availableSubtitleTracks() async -> [SubtitleTrackInfo]
 
     var subtitleContentPublisher: AnyPublisher<SubtitleContent?, Never> { get }
+    var hasRenderedFramePublisher: AnyPublisher<Bool, Never> { get }
 }
 
 protocol SeekPreviewProviding: AnyObject {
@@ -352,12 +353,16 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
     private var previewCacheOrder: [Int] = []
     private let previewSerializer = SeekPreviewSerializer()
     private var hlsRewriteLoader: EmbyHlsResourceLoader?
+    private var isMuted = false
+    private var currentVolume: Float = 1.0
+    private var usesAmbientAudioSession = false
 
     private let stateSubject = CurrentValueSubject<PlaybackState, Never>(.idle)
     private let currentTimeSubject = CurrentValueSubject<CMTime, Never>(.zero)
     private let durationSubject = CurrentValueSubject<CMTime, Never>(.zero)
     private let cacheSpanSubject = CurrentValueSubject<MediaCacheSpan, Never>(.empty)
     private let subtitleContentSubject = CurrentValueSubject<SubtitleContent?, Never>(nil)
+    private let hasRenderedFrameSubject = CurrentValueSubject<Bool, Never>(false)
 
 #if DEBUG
     private var performanceLoadStartedAt: CFAbsoluteTime?
@@ -374,6 +379,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
     var durationPublisher: AnyPublisher<CMTime, Never> { durationSubject.eraseToAnyPublisher() }
     var cacheSpanPublisher: AnyPublisher<MediaCacheSpan, Never> { cacheSpanSubject.eraseToAnyPublisher() }
     var subtitleContentPublisher: AnyPublisher<SubtitleContent?, Never> { subtitleContentSubject.eraseToAnyPublisher() }
+    var hasRenderedFramePublisher: AnyPublisher<Bool, Never> { hasRenderedFrameSubject.eraseToAnyPublisher() }
 
     var state: PlaybackState { stateSubject.value }
     var currentTime: CMTime { currentTimeSubject.value }
@@ -389,8 +395,26 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
 
     var avPlayer: AVPlayer? { player }
 
-    override init() {
+    init(ambientAudioSession: Bool = false) {
+        self.usesAmbientAudioSession = ambientAudioSession
         super.init()
+        setupAudioSession()
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+        player?.isMuted = muted
+        player?.volume = muted ? 0 : currentVolume
+    }
+
+    func setVolume(_ value: Float) {
+        currentVolume = max(0, min(1, value))
+        player?.volume = isMuted ? 0 : currentVolume
+    }
+
+    func setAmbientAudioSession(_ ambient: Bool) {
+        guard usesAmbientAudioSession != ambient else { return }
+        usesAmbientAudioSession = ambient
         setupAudioSession()
     }
 
@@ -439,6 +463,8 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         attachFrameOutput(to: playerItem)
 
         let player = AVPlayer()
+        player.isMuted = isMuted
+        player.volume = isMuted ? 0 : currentVolume
         player.allowsExternalPlayback = Self.supportsVideoAirPlay(for: cleanURL)
         player.usesExternalPlaybackWhileExternalScreenIsActive = player.allowsExternalPlayback
         if Self.isTranscodedPlaylist(cleanURL) {
@@ -627,6 +653,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         currentTimeSubject.send(.zero)
         durationSubject.send(.zero)
         subtitleContentSubject.send(nil)
+        hasRenderedFrameSubject.send(false)
     }
 
     // MARK: - Track Selection
@@ -738,7 +765,11 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
 
     private func setupAudioSession() {
         do {
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            if usesAmbientAudioSession {
+                try AVAudioSession.sharedInstance().setCategory(.ambient, mode: .moviePlayback, options: [.mixWithOthers])
+            } else {
+                try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+            }
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             VanmoLogger.player.error("Failed to setup audio session: \(error.localizedDescription)")
@@ -750,6 +781,11 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             self?.currentTimeSubject.send(time)
             self?.refreshLastFrame()
+            if let self, !self.hasRenderedFrameSubject.value,
+               self.playerItem?.status == .readyToPlay,
+               (self.lastFrameBuffer != nil || (self.stateSubject.value == .playing && time.seconds > 0.02)) {
+                self.hasRenderedFrameSubject.send(true)
+            }
 #if DEBUG
             self?.logPerformanceSampleIfNeeded(time: time.seconds)
 #endif
@@ -766,6 +802,10 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
                     self?.stateSubject.send(.error(message))
                 case .readyToPlay:
                     VanmoLogger.player.info("[AVEngine] playerItem readyToPlay")
+                    self?.refreshLastFrame()
+                    if self?.lastFrameBuffer != nil {
+                        self?.hasRenderedFrameSubject.send(true)
+                    }
                 default:
                     break
                 }

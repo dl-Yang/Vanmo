@@ -5,6 +5,7 @@ import VanmoCore
 
 struct LandscapePlayerPresenter: UIViewControllerRepresentable {
     let item: MediaItem?
+    let promotedViewModel: PlayerViewModel?
     let isPresented: Bool
     let modelContext: ModelContext
     let onDismiss: @MainActor () -> Void
@@ -26,6 +27,7 @@ struct LandscapePlayerPresenter: UIViewControllerRepresentable {
         context.coordinator.onDismiss = onDismiss
         context.coordinator.update(
             item: item,
+            promotedViewModel: promotedViewModel,
             isPresented: isPresented,
             modelContext: modelContext,
             from: viewController
@@ -50,6 +52,7 @@ struct LandscapePlayerPresenter: UIViewControllerRepresentable {
         private var isDismissing = false
         private var transitionCover: UIView?
         private var pendingItem: MediaItem?
+        private var pendingPromotedViewModel: PlayerViewModel?
         private var pendingIsPresented = false
         private var pendingModelContext: ModelContext?
         private var previousAnimationsEnabled: Bool?
@@ -62,12 +65,14 @@ struct LandscapePlayerPresenter: UIViewControllerRepresentable {
 
         func update(
             item: MediaItem?,
+            promotedViewModel: PlayerViewModel?,
             isPresented: Bool,
             modelContext: ModelContext,
             from presentingViewController: UIViewController
         ) {
             anchorViewController = presentingViewController
             pendingItem = item
+            pendingPromotedViewModel = promotedViewModel
             pendingIsPresented = isPresented
             pendingModelContext = modelContext
             attemptUpdate()
@@ -172,7 +177,17 @@ struct LandscapePlayerPresenter: UIViewControllerRepresentable {
             item: MediaItem,
             modelContext: ModelContext
         ) -> AnyView {
-            AnyView(
+            if let promoted = pendingPromotedViewModel,
+               promoted.itemForPresentation.id == item.id {
+                return AnyView(
+                    PlayerView(viewModel: promoted) { [weak self] in
+                        self?.dismissPlayer()
+                    }
+                    .id(ObjectIdentifier(promoted))
+                    .environment(\.modelContext, modelContext)
+                )
+            }
+            return AnyView(
                 PlayerView(item: item) { [weak self] in
                     self?.dismissPlayer()
                 }
@@ -344,6 +359,7 @@ struct LandscapePlayerPresenter: UIViewControllerRepresentable {
             guard playerViewController != nil || isDismissing else { return }
             playerViewController = nil
             presentedItemID = nil
+            pendingPromotedViewModel = nil
             isDismissing = false
             VanmoAppDelegate.orientationLock = .portrait
             onDismiss()

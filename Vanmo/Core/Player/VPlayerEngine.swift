@@ -25,18 +25,22 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     private let durationSubject = CurrentValueSubject<CMTime, Never>(.zero)
     private let cacheSpanSubject = CurrentValueSubject<MediaCacheSpan, Never>(.empty)
     private let subtitleContentSubject = CurrentValueSubject<SubtitleContent?, Never>(nil)
+    private let hasRenderedFrameSubject = CurrentValueSubject<Bool, Never>(false)
     private let pictureInPictureActiveSubject = CurrentValueSubject<Bool, Never>(false)
     private let renderRevisionSubject = CurrentValueSubject<UInt64, Never>(0)
+    private let surfaceSyncSubject = CurrentValueSubject<UInt64, Never>(0)
 
     var statePublisher: AnyPublisher<VanmoCore.PlaybackState, Never> { stateSubject.eraseToAnyPublisher() }
     var currentTimePublisher: AnyPublisher<CMTime, Never> { currentTimeSubject.eraseToAnyPublisher() }
     var durationPublisher: AnyPublisher<CMTime, Never> { durationSubject.eraseToAnyPublisher() }
     var cacheSpanPublisher: AnyPublisher<MediaCacheSpan, Never> { cacheSpanSubject.eraseToAnyPublisher() }
     var subtitleContentPublisher: AnyPublisher<SubtitleContent?, Never> { subtitleContentSubject.eraseToAnyPublisher() }
+    var hasRenderedFramePublisher: AnyPublisher<Bool, Never> { hasRenderedFrameSubject.eraseToAnyPublisher() }
     var pictureInPictureActivePublisher: AnyPublisher<Bool, Never> {
         pictureInPictureActiveSubject.eraseToAnyPublisher()
     }
     var renderRevisionPublisher: AnyPublisher<UInt64, Never> { renderRevisionSubject.eraseToAnyPublisher() }
+    var surfaceSyncPublisher: AnyPublisher<UInt64, Never> { surfaceSyncSubject.eraseToAnyPublisher() }
 
     var state: VanmoCore.PlaybackState { stateSubject.value }
     var currentTime: CMTime { currentTimeSubject.value }
@@ -81,6 +85,9 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     private var audioTrackMap: [Int: AudioTrackID] = [:]
     private(set) var hasRenderedVideoFrame = false
     private(set) var availableChapters: [VanmoCore.Chapter] = []
+    private var isMuted = false
+    private var playbackVolume: Float = 1.0
+    private var isPictureInPictureAllowed = true
 
 #if DEBUG
     private var performanceLoadStartedAt: CFAbsoluteTime?
@@ -94,12 +101,20 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 
     // MARK: - Init / Deinit
 
-    override init() {
+    init(pictureInPictureAllowed: Bool = true) {
+        self.isPictureInPictureAllowed = pictureInPictureAllowed
         let signature = Self.currentSignature()
         self.configSignature = signature
-        self.player = VPlayer(configuration: Self.makeConfiguration(signature: signature, scaleMode: .fit))
+        self.player = VPlayer(
+            configuration: Self.makeConfiguration(
+                signature: signature,
+                scaleMode: .fit,
+                pictureInPictureAllowed: pictureInPictureAllowed
+            )
+        )
         super.init()
         subscribeToPlayer(player)
+        enforcePictureInPicturePolicy()
     }
 
     deinit {
@@ -159,10 +174,50 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     func setScaleMode(_ mode: VideoScaleMode) {
         scaleMode = mode
         player.setVideoConfiguration(Self.makeVideoOutputConfig(scaleMode: mode))
+        surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
     }
 
     func setPlaybackVolume(_ value: Float) {
-        player.setVolume(min(max(value, 0), 1))
+        let clamped = min(max(value, 0), 1)
+        playbackVolume = clamped
+        player.setVolume(isMuted ? 0 : clamped)
+    }
+
+    func setMuted(_ muted: Bool) {
+        isMuted = muted
+        player.setVolume(muted ? 0 : playbackVolume)
+    }
+
+    func setPictureInPictureAllowed(_ allowed: Bool) {
+        isPictureInPictureAllowed = allowed
+        if allowed, player.pictureInPicture == nil, AVPictureInPictureController.isPictureInPictureSupported() {
+            player.enablePictureInPicture(Self.makePictureInPictureConfiguration(allowed: true))
+            bindPictureInPicture(on: player)
+        }
+        enforcePictureInPicturePolicy()
+    }
+
+    private func enforcePictureInPicturePolicy() {
+        guard let coordinator = player.pictureInPicture else {
+            if pictureInPictureActiveSubject.value {
+                pictureInPictureActiveSubject.send(false)
+            }
+            return
+        }
+        if isPictureInPictureAllowed {
+            let shouldAutoStart = !isPictureInPictureActive
+            coordinator.canStartAutomaticallyFromInline = shouldAutoStart
+            coordinator.controller?.canStartPictureInPictureAutomaticallyFromInline = shouldAutoStart
+        } else {
+            coordinator.canStartAutomaticallyFromInline = false
+            coordinator.controller?.canStartPictureInPictureAutomaticallyFromInline = false
+            if coordinator.isActive {
+                coordinator.stop()
+            }
+            if pictureInPictureActiveSubject.value {
+                pictureInPictureActiveSubject.send(false)
+            }
+        }
     }
 
     func applyVideoQuality(_ quality: PlaybackVideoQuality) {
@@ -223,6 +278,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         stateSubject.send(.loading)
         latestErrorMessage = nil
         hasRenderedVideoFrame = false
+        hasRenderedFrameSubject.send(false)
         currentDurationSeconds = 0
         availableChapters = []
         audioTrackMap = [:]
@@ -241,6 +297,8 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 
         let targetPlayer = player
         targetPlayer.setVideoConfiguration(Self.makeVideoOutputConfig(scaleMode: scaleMode))
+        targetPlayer.setVolume(isMuted ? 0 : playbackVolume)
+        enforcePictureInPicturePolicy()
         try? targetPlayer.setRate(playbackRate)
         if let requestedStart {
             expectedInitialPosition = requestedStart
@@ -308,7 +366,9 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 
     func play() {
         VanmoLogger.player.info("[VPlayerEngine] play()")
+        enforcePictureInPicturePolicy()
         player.play()
+        enforcePictureInPicturePolicy()
         stateSubject.send(.playing)
     }
 
@@ -372,6 +432,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         activeExternalSubtitleID = nil
         latestErrorMessage = nil
         currentDurationSeconds = 0
+        hasRenderedFrameSubject.send(false)
         stateSubject.send(.idle)
         currentTimeSubject.send(.zero)
         durationSubject.send(.zero)
@@ -379,12 +440,17 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         subtitleContentSubject.send(nil)
 
         let instance = player
+        // 同步冻结解码与时间基，避免退后台瞬间仍有残留画面/时钟触发系统状态切换。
+        instance.pause()
         if let coordinator = instance.pictureInPicture {
             coordinator.canStartAutomaticallyFromInline = false
+            coordinator.controller?.canStartPictureInPictureAutomaticallyFromInline = false
             if coordinator.isActive {
                 coordinator.stop()
             }
         }
+        pipTask?.cancel()
+        pipTask = nil
         pictureInPictureActiveSubject.send(false)
         let previousStop = stopTask
         stopTask = Task { @MainActor in
@@ -501,23 +567,25 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
                 configuration: Self.makeConfiguration(
                     signature: desired,
                     scaleMode: scaleMode,
-                    startPosition: startPosition
+                    startPosition: startPosition,
+                    pictureInPictureAllowed: isPictureInPictureAllowed
                 )
             )
             player = nextPlayer
             subscribeToPlayer(nextPlayer)
+            enforcePictureInPicturePolicy()
             renderRevisionSubject.send(renderRevisionSubject.value &+ 1)
         } else {
             await player.stop()
-            player.pictureInPicture?.canStartAutomaticallyFromInline = true
-            pictureInPictureActiveSubject.send(player.pictureInPicture?.isActive == true)
+            if player.pictureInPicture != nil, pipTask == nil {
+                bindPictureInPicture(on: player)
+            }
+            enforcePictureInPicturePolicy()
         }
     }
 
     private func subscribeToPlayer(_ instance: VPlayer) {
         eventTask?.cancel()
-        pipTask?.cancel()
-
         eventTask = Task { @MainActor [weak self, weak instance] in
             guard let instance else { return }
             for await event in instance.events {
@@ -525,6 +593,12 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
                 self.handlePlaybackEvent(event)
             }
         }
+        bindPictureInPicture(on: instance)
+    }
+
+    private func bindPictureInPicture(on instance: VPlayer) {
+        pipTask?.cancel()
+        pipTask = nil
 
         if let coordinator = instance.pictureInPicture {
             pictureInPictureActiveSubject.send(coordinator.isActive)
@@ -534,9 +608,20 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
                     guard let self, self.player === instance else { return }
                     switch pipEvent {
                     case .willStart, .didStart:
-                        self.pictureInPictureActiveSubject.send(true)
+                        if !self.isPictureInPictureAllowed {
+#if DEBUG
+                            VanmoLogger.player.info("[Debug][PiP] event=blockedInlinePiP pipEvent=\(String(describing: pipEvent), privacy: .public)")
+#endif
+                            coordinator.canStartAutomaticallyFromInline = false
+                            coordinator.controller?.canStartPictureInPictureAutomaticallyFromInline = false
+                            coordinator.stop()
+                            self.pictureInPictureActiveSubject.send(false)
+                        } else {
+                            self.pictureInPictureActiveSubject.send(true)
+                        }
                     case .didStop:
                         self.pictureInPictureActiveSubject.send(false)
+                        self.enforcePictureInPicturePolicy()
                     case .failed(let reason):
                         self.pictureInPictureActiveSubject.send(coordinator.isActive)
                         VanmoLogger.player.error("[VPlayerEngine] PiP failed: \(reason, privacy: .public)")
@@ -554,17 +639,27 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         switch event {
         case .ready(let info):
             applyMediaInfo(info, from: player)
+            enforcePictureInPicturePolicy()
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
         case .firstFrame:
             hasRenderedVideoFrame = true
+            hasRenderedFrameSubject.send(true)
+            enforcePictureInPicturePolicy()
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
 #if DEBUG
             if !performanceDidLogFirstFrame, let startedAt = performanceLoadStartedAt {
                 performanceDidLogFirstFrame = true
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
-                VanmoLogger.player.info("[Debug][PlaybackPerf] event=firstFrame platform=ios engine=vplayer elapsedMs=\(elapsedMs, privacy: .public)")
+                let dvActive = player.isSystemDolbyVisionActive
+                VanmoLogger.player.info("[Debug][PlaybackPerf] event=firstFrame platform=ios engine=vplayer elapsedMs=\(elapsedMs, privacy: .public) systemDV=\(dvActive, privacy: .public)")
             }
 #endif
         case .timeUpdated(let seconds):
             guard seconds.isFinite else { return }
+            if !hasRenderedVideoFrame, stateSubject.value == .playing, seconds > 0.05 {
+                hasRenderedVideoFrame = true
+                hasRenderedFrameSubject.send(true)
+            }
             if let expected = expectedInitialPosition, seconds >= expected - 1.0 {
                 expectedInitialPosition = nil
                 initialResumeGuardDeadline = 0
@@ -620,6 +715,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             _ = isBuffering
 #endif
         case .stateChanged(let vState):
+            enforcePictureInPicturePolicy()
             let mapped = mapState(vState)
             if stateSubject.value != mapped {
                 stateSubject.send(mapped)
@@ -633,7 +729,9 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         case .decodeFallback(let codec):
             VanmoLogger.player.info("[VPlayerEngine] hardware->software decode fallback codec=\(codec, privacy: .public)")
         case .dolbyVision(let profile, let behavior):
-            VanmoLogger.player.info("[VPlayerEngine] Dolby Vision profile=\(profile, privacy: .public) mode=\(behavior.degradationReason, privacy: .public)")
+            let dvActive = player.isSystemDolbyVisionActive
+            VanmoLogger.player.info("[VPlayerEngine] Dolby Vision profile=\(profile, privacy: .public) mode=\(behavior.degradationReason, privacy: .public) systemActive=\(dvActive, privacy: .public)")
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
         case .subtitleDecodeFailed(let codec):
             VanmoLogger.subtitle.error("[VPlayerEngine] embedded subtitle decode failed codec=\(codec, privacy: .public)")
         default:
@@ -747,10 +845,26 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         )
     }
 
+    private static func makePictureInPictureConfiguration(allowed: Bool) -> PictureInPictureConfiguration {
+        guard allowed, AVPictureInPictureController.isPictureInPictureSupported() else {
+            return PictureInPictureConfiguration(
+                isEnabled: false,
+                startsAutomaticallyFromInline: false,
+                prohibitsBackgroundAudio: true
+            )
+        }
+        return PictureInPictureConfiguration(
+            isEnabled: true,
+            startsAutomaticallyFromInline: true,
+            prohibitsBackgroundAudio: false
+        )
+    }
+
     private static func makeConfiguration(
         signature: EngineConfigSignature,
         scaleMode: VideoScaleMode,
-        startPosition: Double? = nil
+        startPosition: Double? = nil,
+        pictureInPictureAllowed: Bool = true
     ) -> PlayerConfiguration {
         var config = PlayerConfiguration.default
         config.startPosition = startPosition
@@ -770,7 +884,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             passthrough: .off,
             session: AudioSessionConfiguration(policy: .moviePlayback)
         )
-        config.pictureInPicture = AVPictureInPictureController.isPictureInPictureSupported() ? .enabled : .default
+        config.pictureInPicture = makePictureInPictureConfiguration(allowed: pictureInPictureAllowed)
         config.timeUpdateInterval = 0.1
         return config
     }
@@ -863,7 +977,9 @@ struct VPlayerVideoLayer: UIViewRepresentable {
     let player: VPlayer
     let scaleMode: VideoScaleMode
     let renderRevision: UInt64
+    var surfaceSyncRevision: UInt64 = 0
     let isPictureInPictureActive: Bool
+    var isTransparentBackground: Bool = false
 
     func makeUIView(context: Context) -> VPlayerSurfaceUIView {
         let view = VPlayerSurfaceUIView()
@@ -871,7 +987,8 @@ struct VPlayerVideoLayer: UIViewRepresentable {
             player: player,
             scaleMode: scaleMode,
             revision: renderRevision,
-            isPictureInPictureActive: isPictureInPictureActive
+            isPictureInPictureActive: isPictureInPictureActive,
+            isTransparentBackground: isTransparentBackground
         )
         return view
     }
@@ -881,7 +998,8 @@ struct VPlayerVideoLayer: UIViewRepresentable {
             player: player,
             scaleMode: scaleMode,
             revision: renderRevision,
-            isPictureInPictureActive: isPictureInPictureActive
+            isPictureInPictureActive: isPictureInPictureActive,
+            isTransparentBackground: isTransparentBackground
         )
     }
 }
@@ -889,7 +1007,9 @@ struct VPlayerVideoLayer: UIViewRepresentable {
 final class VPlayerSurfaceUIView: UIView {
     private weak var attachedPlayer: VPlayer?
     private var attachedRevision: UInt64 = .max
+    private var attachedScaleMode: VideoScaleMode = .fit
     private var isPictureInPictureActive = false
+    private var isTransparentBackground = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -905,13 +1025,20 @@ final class VPlayerSurfaceUIView: UIView {
         player: VPlayer,
         scaleMode: VideoScaleMode,
         revision: UInt64,
-        isPictureInPictureActive: Bool
+        isPictureInPictureActive: Bool,
+        isTransparentBackground: Bool = false
     ) {
+        self.attachedScaleMode = scaleMode
         self.isPictureInPictureActive = isPictureInPictureActive
+        self.isTransparentBackground = isTransparentBackground
+        backgroundColor = isTransparentBackground ? .clear : .black
+        isOpaque = !isTransparentBackground
         if attachedPlayer !== player || attachedRevision != revision {
             attachedPlayer?.pictureInPictureLayer.removeFromSuperlayer()
             attachedPlayer?.videoLayer.removeFromSuperlayer()
 
+            // 始终挂载 systemVideoLayer（即 pictureInPictureLayer），确保杜比视界直通画面在内联与全屏均可渲染；
+            // 首页内联的 PiP 禁止由 VPlayer.pictureInPicture 懒启用（内联不创建 AVPictureInPictureController）与 willResignActive 同步停播保证。
             let pipLayer = player.pictureInPictureLayer
             let metalLayer = player.videoLayer
             layer.addSublayer(pipLayer)
@@ -935,24 +1062,37 @@ final class VPlayerSurfaceUIView: UIView {
 
     private func updateLayerFrames() {
         guard let player = attachedPlayer else { return }
+        let ownsPiPLayer = player.pictureInPictureLayer.superlayer === layer
+        let ownsVideoLayer = player.videoLayer.superlayer === layer
+        guard ownsPiPLayer || ownsVideoLayer else { return }
+
         let scale = window?.screen.scale ?? traitCollection.displayScale
         let effectiveScale = scale > 0 ? scale : 2.0
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        player.pictureInPictureLayer.frame = bounds
-        player.videoLayer.frame = bounds
-        player.videoLayer.contentsScale = effectiveScale
-        // PiP 激活时隐藏内联 Metal 画面，避免小窗播放时原播放器画面同步继续渲染；
-        // pictureInPictureLayer 保持挂载且不隐藏，确保系统 PiP 会话不断开。
-        player.videoLayer.isHidden = isPictureInPictureActive || player.isSystemDolbyVisionActive
-        if bounds.width > 0, bounds.height > 0 {
-            let pixelSize = CGSize(
-                width: max(1, (bounds.width * effectiveScale).rounded()),
-                height: max(1, (bounds.height * effectiveScale).rounded())
-            )
-            if player.videoLayer.drawableSize != pixelSize {
-                player.videoLayer.drawableSize = pixelSize
+        if ownsPiPLayer {
+            player.pictureInPictureLayer.frame = bounds
+            player.pictureInPictureLayer.isHidden = false
+            let expectedGravity = attachedScaleMode.avLayerVideoGravity
+            if player.pictureInPictureLayer.videoGravity != expectedGravity {
+                player.pictureInPictureLayer.videoGravity = expectedGravity
+            }
+        }
+        if ownsVideoLayer {
+            player.videoLayer.frame = bounds
+            player.videoLayer.contentsScale = effectiveScale
+            // PiP 激活或系统杜比视界直通时隐藏内联 Metal 画面；
+            // systemVideoLayer（pictureInPictureLayer）保持挂载且可见，承载杜比视界与 PiP 画面。
+            player.videoLayer.isHidden = isPictureInPictureActive || player.isSystemDolbyVisionActive
+            if bounds.width > 0, bounds.height > 0 {
+                let pixelSize = CGSize(
+                    width: max(1, (bounds.width * effectiveScale).rounded()),
+                    height: max(1, (bounds.height * effectiveScale).rounded())
+                )
+                if player.videoLayer.drawableSize != pixelSize {
+                    player.videoLayer.drawableSize = pixelSize
+                }
             }
         }
         CATransaction.commit()

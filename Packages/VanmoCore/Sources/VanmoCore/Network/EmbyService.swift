@@ -867,6 +867,16 @@ public final class EmbyService: MediaServerService, MediaSearchProviding {
 
         try validateEmbyResponse(response, body: data, context: context)
 
+        let page = try Self.decodeServerItemsPage(from: data, baseURL: baseURL, apiPrefix: apiPrefix, token: token)
+        return page
+    }
+
+    static func decodeServerItemsPage(
+        from data: Data,
+        baseURL: URL,
+        apiPrefix: String,
+        token: String
+    ) throws -> ServerItemsPage {
         // 不同 Emby 端点的响应 shape 不一致：
         //  - `/Users/{id}/Items`、`/Users/{id}/Items/Resume` 返回 `{Items, TotalRecordCount}` 包装。
         //  - `/Users/{id}/Items/Latest` 直接返回 `[BaseItemDto, ...]` 顶层数组。
@@ -957,6 +967,15 @@ fileprivate enum EmbyItemMapper {
             nil
         }
 
+        let seriesPosterURL: URL? = if mediaType == .tvEpisode,
+            let seriesId = item.seriesId,
+            !seriesId.isEmpty,
+            item.seriesPrimaryImageTag != nil {
+            URL(string: "\(base)/\(prefix)Items/\(seriesId)/Images/Primary?maxHeight=600&quality=90&api_key=\(token)")
+        } else {
+            nil
+        }
+
         let backdropURLs: [URL] = if let backdrops = item.backdropImageTags, !backdrops.isEmpty {
             backdrops.enumerated().compactMap { index, tag in
                 URL(string: "\(base)/\(prefix)Items/\(item.id)/Images/Backdrop/\(index)?tag=\(tag)&maxWidth=1920&quality=80&api_key=\(token)")
@@ -966,8 +985,14 @@ fileprivate enum EmbyItemMapper {
         }
         let backdropURL: URL? = backdropURLs.first
 
+        let parentLogoTarget = (item.parentLogoItemId?.isEmpty == false ? item.parentLogoItemId : nil) ?? item.seriesId
         let logoURL: URL? = if item.imageTags?.logo != nil {
             URL(string: "\(base)/\(prefix)Items/\(item.id)/Images/Logo?maxHeight=300&quality=90&api_key=\(token)")
+        } else if let parentLogoTag = item.parentLogoImageTag,
+                  !parentLogoTag.isEmpty,
+                  let logoItemId = parentLogoTarget,
+                  !logoItemId.isEmpty {
+            URL(string: "\(base)/\(prefix)Items/\(logoItemId)/Images/Logo?tag=\(parentLogoTag)&maxHeight=300&quality=90&api_key=\(token)")
         } else {
             nil
         }
@@ -1064,6 +1089,7 @@ fileprivate enum EmbyItemMapper {
             contentRating: item.officialRating,
             mediaType: mediaType,
             posterURL: posterURL,
+            seriesPosterURL: seriesPosterURL,
             backdropURL: backdropURL,
             backdropURLs: backdropURLs,
             logoURL: logoURL,
@@ -1423,6 +1449,8 @@ private struct EmbyMediaDetail: Decodable, Sendable {
     let parentIndexNumber: Int?
     let indexNumber: Int?
     let seriesPrimaryImageTag: String?
+    let parentLogoImageTag: String?
+    let parentLogoItemId: String?
     let mediaSources: [EmbyMediaSource]?
     let dateCreated: Date?
     let userData: EmbyUserData?
@@ -1448,6 +1476,8 @@ private struct EmbyMediaDetail: Decodable, Sendable {
         case parentIndexNumber = "ParentIndexNumber"
         case indexNumber = "IndexNumber"
         case seriesPrimaryImageTag = "SeriesPrimaryImageTag"
+        case parentLogoImageTag = "ParentLogoImageTag"
+        case parentLogoItemId = "ParentLogoItemId"
         case mediaSources = "MediaSources"
         case dateCreated = "DateCreated"
         case userData = "UserData"

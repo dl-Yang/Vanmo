@@ -7,6 +7,7 @@ final class AppState: ObservableObject {
     @Published var selectedTab: AppTab = .library
     @Published var isPlayerPresented = false
     @Published var currentPlayingItem: MediaItem?
+    @Published private(set) var promotedPlayerViewModel: PlayerViewModel?
 
     /// Settings tab 的导航路径。提到 `AppState` 中是为了在 `VanmoApp` 用
     /// `.id(theme)` 触发 `ContentView` 重建（用于刷新 vanmo* 颜色）时，
@@ -51,19 +52,35 @@ final class AppState: ObservableObject {
     }
 
     func play(_ item: MediaItem) {
+        promotedPlayerViewModel = nil
+        currentPlayingItem = item
+        isPlayerPresented = true
         Task {
             await VideoThumbnailQueue.shared.pause()
-            currentPlayingItem = item
-            isPlayerPresented = true
-#if DEBUG
-            VanmoLogger.player.info("[Debug][Player] present mediaType=\(item.mediaType.rawValue, privacy: .public) isFile=\(item.fileURL.isFileURL, privacy: .public) ext=\(item.fileURL.pathExtension.lowercased(), privacy: .public)")
-#endif
         }
+#if DEBUG
+        VanmoLogger.player.info("[Debug][Player] present mediaType=\(item.mediaType.rawValue, privacy: .public) isFile=\(item.fileURL.isFileURL, privacy: .public) ext=\(item.fileURL.pathExtension.lowercased(), privacy: .public)")
+#endif
+    }
+
+    func playPromotingInline(_ viewModel: PlayerViewModel) {
+        viewModel.promoteToFullScreen()
+        promotedPlayerViewModel = viewModel
+        currentPlayingItem = viewModel.itemForPresentation
+        isPlayerPresented = true
+        Task {
+            await VideoThumbnailQueue.shared.pause()
+        }
+#if DEBUG
+        let item = viewModel.itemForPresentation
+        VanmoLogger.player.info("[Debug][Player] promoteInline mediaType=\(item.mediaType.rawValue, privacy: .public) isFile=\(item.fileURL.isFileURL, privacy: .public) ext=\(item.fileURL.pathExtension.lowercased(), privacy: .public)")
+#endif
     }
 
     func stopPlayback() {
         isPlayerPresented = false
         currentPlayingItem = nil
+        promotedPlayerViewModel = nil
         Task {
             await VideoThumbnailQueue.shared.resume()
         }

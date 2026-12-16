@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 63;
+	objectVersion = 77;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -99,6 +99,7 @@
 		74B615FE99650E3208872159 /* CatDesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EA6AF4A0497F80D2A3D9CE1 /* CatDesignTokens.swift */; };
 		75C5F7781FD08C1A30F7C16D /* SecondFloorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60CF418D9980D92E7E15716C /* SecondFloorView.swift */; };
 		75DBACE9ED42A88D680E12EC /* VPlayerMediaProbeProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DE2D5AF0832A8074BA02FB6 /* VPlayerMediaProbeProvider.swift */; };
+		76C8C09BD6CDDB89A8E527FE /* HomeInlinePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72F0B9E30797690BC36EC266 /* HomeInlinePreviewController.swift */; };
 		79E25E74A849616DF6175DA9 /* ScannedShowDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE1F8087A6FD639B5A2CAA4B /* ScannedShowDetailView.swift */; };
 		7A65E96F10319126F9A09F98 /* PlayerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF351F2AF61293E876B9506A /* PlayerState.swift */; };
 		7D4AF0FCDB253C55CCFAD2E2 /* Color+Vanmo.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF16999E0012B66EF9F16C3F /* Color+Vanmo.swift */; };
@@ -191,6 +192,7 @@
 		EF67AFEA69D6D34EF1AC1A4E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6B3D0B1F917828F998055F1 /* LibraryView.swift */; };
 		F031D0424EB370CEC07AA037 /* MacScannedLibraryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39710C411B7AC5591ECDE045 /* MacScannedLibraryListView.swift */; };
 		F4D7E1CC8D1762503A079BF8 /* DownloadHeroController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 775AF80877A93227EBB62496 /* DownloadHeroController.swift */; };
+		F5A05D3BDCB6A92F71C0BCDC /* ContinueWatchingHeroPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6C4892E2B1E3812A10C1B1D /* ContinueWatchingHeroPager.swift */; };
 		F683C0D5E707E8124B32319D /* HlsSegmentFixServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0EA203580AFD8F087E351ED /* HlsSegmentFixServer.swift */; };
 		F6BA5C91FFCA48059F3E3AC0 /* MacHistoryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 21D87036A666DAFD6095FA97 /* MacHistoryListView.swift */; };
 		F718C85431A1FB9EDC16E6A2 /* CollectionFolderListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68E11D6C42159C14B59AE87B /* CollectionFolderListView.swift */; };
@@ -260,7 +262,7 @@
 		2808E3F2654CF170151A05FD /* box.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = box.png; sourceTree = "<group>"; };
 		2CEC78F75E9E683980C34E79 /* MacDesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDesignTokens.swift; sourceTree = "<group>"; };
 		2E62860E3F1CBFF413348E1C /* MediaTitleLogoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTitleLogoView.swift; sourceTree = "<group>"; };
-		2ED5FA5F309C5FEE69C998B0 /* Vanmo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Vanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		2ED5FA5F309C5FEE69C998B0 /* Vanmo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Vanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F0583048E7F8AAC51FA8D37 /* MacScannedShowDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScannedShowDetailView.swift; sourceTree = "<group>"; };
 		38C765C23D38D32911EEDECB /* ScanSyncBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanSyncBanner.swift; sourceTree = "<group>"; };
 		39710C411B7AC5591ECDE045 /* MacScannedLibraryListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScannedLibraryListView.swift; sourceTree = "<group>"; };
@@ -309,6 +311,7 @@
 		71988436A2BE54CD8F1B9240 /* Vanmo-Mac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Vanmo-Mac.entitlements"; sourceTree = "<group>"; };
 		71CBCEAA0A281676B3FAF17A /* LandscapePlayerPresenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LandscapePlayerPresenter.swift; sourceTree = "<group>"; };
 		72AD8C87B76D5E9531E0DC0C /* MacLibrarySort.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLibrarySort.swift; sourceTree = "<group>"; };
+		72F0B9E30797690BC36EC266 /* HomeInlinePreviewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeInlinePreviewController.swift; sourceTree = "<group>"; };
 		730DA18B0B85AE160E3B54BE /* MacCollectionFolderListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacCollectionFolderListView.swift; sourceTree = "<group>"; };
 		7387B492C566DB95D6C62D0C /* VanmoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VanmoApp.swift; sourceTree = "<group>"; };
 		7553292EBCA6B2F858ABC102 /* ConnectionProviderIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionProviderIcon.swift; sourceTree = "<group>"; };
@@ -355,7 +358,7 @@
 		ABF5F0C14AD796EE9479119E /* MacEmbyFolderBrowseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacEmbyFolderBrowseView.swift; sourceTree = "<group>"; };
 		AD11C496362FE830670827E2 /* TimeInterval+Formatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TimeInterval+Formatting.swift"; sourceTree = "<group>"; };
 		AD1424E8324493136B192796 /* VPlayerVideoThumbnailExtractor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VPlayerVideoThumbnailExtractor.swift; sourceTree = "<group>"; };
-		ADF90EC697DE5562B3A3B90F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		ADF90EC697DE5562B3A3B90F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		AF85E30F637D3C0044205538 /* Secrets.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Secrets.xcconfig; sourceTree = "<group>"; };
 		B09C32D3BB0EC025D1769F53 /* baiduNetdisk.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = baiduNetdisk.png; sourceTree = "<group>"; };
 		B7719C17F340864CF4664CC1 /* PosterCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PosterCard.swift; sourceTree = "<group>"; };
@@ -383,6 +386,7 @@
 		D66F1E32A5FB3FEDDD125127 /* Color+Mac.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Color+Mac.swift"; sourceTree = "<group>"; };
 		D672C6AFDA04BC432035478A /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = InfoPlist.xcstrings; sourceTree = "<group>"; };
 		D6B470B000193E321F251817 /* DownloadLiveActivityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadLiveActivityIntents.swift; sourceTree = "<group>"; };
+		D6C4892E2B1E3812A10C1B1D /* ContinueWatchingHeroPager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinueWatchingHeroPager.swift; sourceTree = "<group>"; };
 		D7C304ACAE13AD2BF266BE9E /* MacSettingsWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsWindowView.swift; sourceTree = "<group>"; };
 		D89AB4EE2089414828703B64 /* DownloadIslandViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadIslandViews.swift; sourceTree = "<group>"; };
 		DA597E508F1FD4192290F715 /* MacAVPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAVPlayerView.swift; sourceTree = "<group>"; };
@@ -406,7 +410,7 @@
 		F0FEED6C64943C9903BD8BF9 /* googleDrive.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = googleDrive.png; sourceTree = "<group>"; };
 		F1FADA4CEAA0809689C8B825 /* FavoritesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesListView.swift; sourceTree = "<group>"; };
 		F3672B86EB9D1CDEA999C55B /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		F3B5CE22DF92AFDBFF290E19 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		F3B5CE22DF92AFDBFF290E19 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F43CA955F2A708A404798F61 /* VanmoDownloadWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VanmoDownloadWidget.swift; sourceTree = "<group>"; };
 		F4899D11636AAC1F440051DA /* SearchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchView.swift; sourceTree = "<group>"; };
 		F4FD492D409C7B0BA75E6B39 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -846,6 +850,7 @@
 		A04937C917E8EA18C6A0D4A3 /* ViewModels */ = {
 			isa = PBXGroup;
 			children = (
+				72F0B9E30797690BC36EC266 /* HomeInlinePreviewController.swift */,
 				EDAAA9821B6C7B549EC0C654 /* LibraryViewModel.swift */,
 			);
 			path = ViewModels;
@@ -902,6 +907,7 @@
 			isa = PBXGroup;
 			children = (
 				68E11D6C42159C14B59AE87B /* CollectionFolderListView.swift */,
+				D6C4892E2B1E3812A10C1B1D /* ContinueWatchingHeroPager.swift */,
 				C94F3DCFB672905D5522C5BC /* EmbyFolderBrowseView.swift */,
 				F1FADA4CEAA0809689C8B825 /* FavoritesListView.swift */,
 				CEE700D28A4ECA3CBDBFB25A /* FavoritesStackedCard.swift */,
@@ -1255,6 +1261,7 @@
 				DAF7C15D757AC9DB843E1625 /* XCLocalSwiftPackageReference "../vplayer/Distribution" */,
 				FA882A96481864BE9677FFD2 /* XCLocalSwiftPackageReference "Packages/VanmoCore" */,
 			);
+			preferredProjectObjectVersion = 77;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -1406,6 +1413,7 @@
 				7D4AF0FCDB253C55CCFAD2E2 /* Color+Vanmo.swift in Sources */,
 				EBE3CFC47BAB98876DCD20FA /* ConnectionProviderIcon.swift in Sources */,
 				73EA987CC7F1298104A70F52 /* ContentView.swift in Sources */,
+				F5A05D3BDCB6A92F71C0BCDC /* ContinueWatchingHeroPager.swift in Sources */,
 				B0434F7B3AEC579CDD202B36 /* CountryMapper.swift in Sources */,
 				950A1AF976D1CAB58F925022 /* DirectLinkView.swift in Sources */,
 				2BCE6B2C8BF8958400994F81 /* DominantColorExtractor.swift in Sources */,
@@ -1426,6 +1434,7 @@
 				4F8C56D3F3B56E7D44BFAA44 /* FlowLayout.swift in Sources */,
 				F683C0D5E707E8124B32319D /* HlsSegmentFixServer.swift in Sources */,
 				9B36E76D665241913F0EAE3A /* HomeCollectionCache.swift in Sources */,
+				76C8C09BD6CDDB89A8E527FE /* HomeInlinePreviewController.swift in Sources */,
 				DB26E3C4BEC970BA23430A51 /* Int64+FileSize.swift in Sources */,
 				8179A052C4C0E87E0C1AA090 /* LandscapePlayerPresenter.swift in Sources */,
 				8DB4CC7410DB6E78F9D74BD1 /* LibraryFilters.swift in Sources */,
@@ -1508,7 +1517,9 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				OTHER_SWIFT_FLAGS = "-DCLOUDKIT_SYNC_ENABLED";
+				OTHER_SWIFT_FLAGS = (
+					"-DCLOUDKIT_SYNC_ENABLED",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.vanmo.app.mac;
 				SDKROOT = macosx;
 				VALIDATE_PRODUCT = NO;
@@ -1585,7 +1596,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Vanmo/Vanmo-Cloud.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Vanmo/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1601,7 +1611,9 @@
 					"-framework",
 					CoreFoundation,
 				);
-				OTHER_SWIFT_FLAGS = "-DCLOUDKIT_SYNC_ENABLED";
+				OTHER_SWIFT_FLAGS = (
+					"-DCLOUDKIT_SYNC_ENABLED",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.vanmo.app;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1615,7 +1627,6 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = "Vanmo/Vanmo-Cloud.entitlements";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 6;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Vanmo/Resources/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1631,7 +1642,9 @@
 					"-framework",
 					CoreFoundation,
 				);
-				OTHER_SWIFT_FLAGS = "-DCLOUDKIT_SYNC_ENABLED";
+				OTHER_SWIFT_FLAGS = (
+					"-DCLOUDKIT_SYNC_ENABLED",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.vanmo.app;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -1644,11 +1657,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VanmoDownloadWidget/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vanmo.app.download-widget";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -1670,7 +1679,9 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				OTHER_SWIFT_FLAGS = "-DCLOUDKIT_SYNC_ENABLED";
+				OTHER_SWIFT_FLAGS = (
+					"-DCLOUDKIT_SYNC_ENABLED",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.vanmo.app.mac;
 				SDKROOT = macosx;
 				VALIDATE_PRODUCT = NO;
@@ -1753,11 +1764,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VanmoDownloadWidget/Info.plist;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vanmo.app.download-widget";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;

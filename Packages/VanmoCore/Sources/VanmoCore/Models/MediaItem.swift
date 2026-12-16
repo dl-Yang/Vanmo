@@ -9,6 +9,7 @@ public final class MediaItem {
     public var year: Int?
     public var overview: String?
     public var posterURL: URL?
+    public var seriesPosterURL: URL?
     public var backdropURL: URL?
     public var logoURL: URL?
     public var rating: Double?
@@ -128,6 +129,14 @@ public final class MediaItem {
             )
         }
         return title
+    }
+
+    /// 首页继续观看优先使用的竖屏海报：剧集单集优先取所属剧集竖屏海报。
+    public var portraitPosterURL: URL? {
+        if mediaType == .tvEpisode {
+            return seriesPosterURL ?? posterURL ?? backdropURL
+        }
+        return posterURL ?? backdropURL
     }
 
     /// 已探测的真实动态范围；未探测时回退到文件名启发式。

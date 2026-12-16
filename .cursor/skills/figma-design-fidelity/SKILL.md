@@ -18,13 +18,6 @@ description: Enforce that every UI change in the Vanmo iOS/macOS app strictly re
 - 项目：**Vanmo iOS**
 - `fileKey`：`miM6YTQAnerz6SgkkYZMjo`
 - 页面 PageName：
-  - `MediaDetail`（媒体详情）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=203-2](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=203-2)
-  - `LibraryHome`（媒体库首页）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=295-6](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=295-6)
-  - `File`（文件浏览）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=317-80](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=317-80)
-  - `Favorites`（收藏列表）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=322-192](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=322-192)
-  - `Icons`（图标合集）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=424-2](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=424-2)
-  - `Download` (下载页面): [https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=455-3](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=455-3)
-  - `Player`（全屏播放器）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=599-3](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=599-3)
   - `Black Cat Redesign`（黑猫视觉系统总览，16 页高保真源）：[https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=656-2](https://www.figma.com/design/miM6YTQAnerz6SgkkYZMjo/Vanmo-Ios?node-id=656-2)
 
 ### macOS 设计稿

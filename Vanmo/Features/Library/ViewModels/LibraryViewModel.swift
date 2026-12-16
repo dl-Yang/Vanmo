@@ -44,6 +44,8 @@ final class LibraryViewModel: ObservableObject {
     /// 真值表示后续进入首页 / 切 tab 时不再触发网络请求。
     private var hasRefreshedLiveThisLaunch = false
     private var hasRestoredHomeCacheThisLaunch = false
+    private var resolvedEpisodePosterCache: [UUID: URL] = [:]
+    private var resolvedEpisodeLogoCache: [UUID: URL] = [:]
 
     var orderedEmbyConnections: [SavedConnection] {
         embyConnectionsById.values.sorted {
@@ -57,27 +59,122 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    var featuredHeroItem: MediaItem? {
-        for connection in orderedEmbyConnections {
-            for folder in homeVisibleFolders(for: connection.id) {
-                if let first = previewItems(for: folder).first {
-                    return first
-                }
-            }
-        }
-        for connection in orderedScannedConnections {
-            for folder in homeVisibleScannedFolders(for: connection.id) {
-                if let first = previewItems(for: folder).first {
-                    return first
-                }
-            }
-        }
-        return recentlyPlayed.first ?? favorites.first
-    }
-
     func connectionName(for item: MediaItem) -> String? {
         guard let id = item.sourceConnectionId else { return nil }
         return embyConnectionsById[id]?.name ?? scannedConnectionsById[id]?.name
+    }
+
+    func resolvedPortraitPosterURL(for item: MediaItem, in context: ModelContext?) -> URL? {
+        if item.mediaType != .tvEpisode {
+            return item.portraitPosterURL
+        }
+        if let seriesPoster = item.seriesPosterURL {
+            return seriesPoster
+        }
+        if let cached = resolvedEpisodePosterCache[item.id] {
+            return cached
+        }
+        if let seriesId = item.seriesId,
+           let connectionId = item.sourceConnectionId {
+            for items in folderPreviews.values {
+                if let match = items.first(where: { $0.mediaType == .tvShow && $0.serverId == seriesId && $0.sourceConnectionId == connectionId }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = url
+                    return url
+                }
+            }
+            if let context {
+                let descriptor = FetchDescriptor<MediaItem>(
+                    predicate: #Predicate {
+                        $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+                    }
+                )
+                if let match = (try? context.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow && $0.posterURL != nil }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = url
+                    return url
+                }
+            }
+        }
+        if let showTitle = item.showTitle,
+           let connectionId = item.sourceConnectionId {
+            for items in scannedFolderPreviews.values {
+                if let match = items.first(where: { $0.showTitle == showTitle && $0.sourceConnectionId == connectionId && $0.posterURL != nil }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = url
+                    return url
+                }
+            }
+        }
+        return item.portraitPosterURL
+    }
+
+    func resolvedLogoURL(for item: MediaItem, in context: ModelContext?) -> URL? {
+        if let logo = item.logoURL {
+            return logo
+        }
+        if let cached = resolvedEpisodeLogoCache[item.id] {
+            return cached
+        }
+        guard item.mediaType == .tvEpisode,
+              let seriesId = item.seriesId,
+              let connectionId = item.sourceConnectionId else {
+            return nil
+        }
+        for items in folderPreviews.values {
+            if let match = items.first(where: { $0.mediaType == .tvShow && $0.serverId == seriesId && $0.sourceConnectionId == connectionId }),
+               let url = match.logoURL {
+                resolvedEpisodeLogoCache[item.id] = url
+                return url
+            }
+        }
+        if let context {
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate {
+                    $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+                }
+            )
+            if let match = (try? context.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow && $0.logoURL != nil }),
+               let url = match.logoURL {
+                resolvedEpisodeLogoCache[item.id] = url
+                return url
+            }
+        }
+        return nil
+    }
+
+    func loadCachedLogoURL(for item: MediaItem) async -> URL? {
+        if let syncLogo = resolvedLogoURL(for: item, in: modelContext) {
+            return syncLogo
+        }
+        // 在首个 await 前同步构造好 Sendable key，避免跨挂起点访问可能被删除的 @Model。
+        let itemKey = MetadataCacheKey.from(item)
+        let seriesKey: MetadataCacheKey? = {
+            guard item.mediaType == .tvEpisode, let seriesId = item.seriesId else { return nil }
+            let seriesProbe = MediaItem(
+                title: item.showTitle ?? item.title,
+                fileURL: URL(string: "vanmo://series/\(seriesId)") ?? item.fileURL,
+                mediaType: .tvShow
+            )
+            seriesProbe.serverId = seriesId
+            seriesProbe.sourceConnectionId = item.sourceConnectionId
+            return MetadataCacheKey.from(seriesProbe)
+        }()
+
+        let cache = MetadataCache.shared
+        guard let rootDir = try? await cache.rootDirectoryURL() else {
+            return nil
+        }
+        if let record = await cache.load(for: itemKey),
+           let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            return url
+        }
+        if let seriesKey,
+           let record = await cache.load(for: seriesKey),
+           let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            return url
+        }
+        return nil
     }
 
     var hasActiveFilters: Bool {
@@ -126,6 +223,8 @@ final class LibraryViewModel: ObservableObject {
         scannedConnectionsById[connectionId] = nil
         serverConnectionErrors[connectionId] = nil
         folderBookmarks.removeAll { $0.connectionId == connectionId }
+        resolvedEpisodePosterCache.removeAll()
+        resolvedEpisodeLogoCache.removeAll()
     }
 
     /// 首页展示的媒体库：仅保留电影 / 电视剧类型，并隐藏确定为空的媒体库。
@@ -842,7 +941,13 @@ final class LibraryViewModel: ObservableObject {
                 predicate: Self.recentlyPlayedPredicate,
                 sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
             )
-            let playedItems = try bgCtx.fetch(playedDescriptor).filter(isVisibleHighlight)
+            let playedItems = try bgCtx.fetch(playedDescriptor).filter { item in
+                guard isVisibleHighlight(item) else { return false }
+                if item.mediaType == .tvShow, item.fileURL.scheme == "vanmo" {
+                    return false
+                }
+                return true
+            }
 
             let favoriteItems = try bgCtx.fetch(Self.favoriteDescriptor).filter(isVisibleHighlight)
 

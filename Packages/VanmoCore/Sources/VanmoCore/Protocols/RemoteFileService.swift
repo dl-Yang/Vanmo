@@ -76,6 +76,7 @@ public struct ServerMediaItem: Sendable {
     public let contentRating: String?
     public let mediaType: MediaType
     public let posterURL: URL?
+    public let seriesPosterURL: URL?
     public let backdropURL: URL?
     public let backdropURLs: [URL]
     public let logoURL: URL?
@@ -121,6 +122,7 @@ public struct ServerMediaItem: Sendable {
         contentRating: String? = nil,
         mediaType: MediaType,
         posterURL: URL? = nil,
+        seriesPosterURL: URL? = nil,
         backdropURL: URL? = nil,
         backdropURLs: [URL] = [],
         logoURL: URL? = nil,
@@ -171,6 +173,7 @@ public struct ServerMediaItem: Sendable {
         self.contentRating = contentRating
         self.mediaType = mediaType
         self.posterURL = posterURL
+        self.seriesPosterURL = seriesPosterURL
         self.backdropURL = backdropURL ?? resolvedBackdrops.first
         self.backdropURLs = resolvedBackdrops
         self.logoURL = logoURL
