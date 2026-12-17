@@ -150,6 +150,7 @@ enum L10nTable {
         "历史记录": "History",
         "原盘 playlist 已解析": "Disc playlist parsed",
         "原盘解析失败": "Disc parsing failed",
+        "原盘解析失败：无法定位 BDMV 根目录": "Failed to parse disc: could not locate BDMV root folder",
         "原盘解析失败：未找到可播放的原盘片段": "Failed to parse disc: no playable disc segments found",
         "取消": "Cancel",
         "取消书签": "Remove bookmark",
@@ -768,5 +769,10 @@ enum L10nTable {
         "%d 季": "%d Seasons",
         "标记失败": "Failed to update watched state",
         "正在画中画中播放": "Playing in Picture in Picture",
+        "上一集": "Previous",
+        "清除片头标记": "Clear intro mark",
+        "已清除片头标记": "Intro mark cleared",
+        "仅支持音频输出或系统屏幕镜像": "Audio output or system screen mirroring only",
+        "切换画质": "Switch Quality",
     ]
 }

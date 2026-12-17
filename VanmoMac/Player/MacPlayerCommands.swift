@@ -8,6 +8,9 @@ extension Notification.Name {
     static let macPlayerVolumeDown = Notification.Name("macPlayerVolumeDown")
     static let macPlayerToggleFullScreen = Notification.Name("macPlayerToggleFullScreen")
     static let macPlayerTogglePictureInPicture = Notification.Name("macPlayerTogglePictureInPicture")
+    static let macPlayerPreviousEpisode = Notification.Name("macPlayerPreviousEpisode")
+    static let macPlayerNextEpisode = Notification.Name("macPlayerNextEpisode")
+    static let macPlayerSkipIntro = Notification.Name("macPlayerSkipIntro")
     static let macPlayerClose = Notification.Name("macPlayerClose")
 }
 

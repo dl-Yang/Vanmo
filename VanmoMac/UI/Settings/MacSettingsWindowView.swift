@@ -681,6 +681,10 @@ struct MacSettingsWindowView: View {
                             range: 0...1,
                             step: 0.05
                         )
+
+                        cardDivider
+
+                        outlineWeightControl
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 14)
@@ -911,9 +915,14 @@ struct MacSettingsWindowView: View {
                     )
                     .frame(height: 62)
 
+                    let outlineColor: Color = viewModel.subtitleOutlineWeight == .none ? .clear : Color.black.opacity(0.92)
+                    let outlineRadius = viewModel.subtitleOutlineWeight.shadowRadius
+
                     Text(L10n.tr("黑猫影院 · 00:42:18"))
                         .font(.system(size: max(9, min(16, viewModel.subtitleFontSize * 0.56)), weight: .semibold))
                         .foregroundStyle(viewModel.subtitleTextColor)
+                        .shadow(color: outlineColor, radius: outlineRadius, x: 0, y: 0)
+                        .shadow(color: outlineColor, radius: outlineRadius, x: 0, y: 0)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(viewModel.subtitleBackgroundColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -1067,6 +1076,10 @@ struct MacSettingsWindowView: View {
 
                 appLanguageControl
             }
+
+            cardDivider
+
+            outlineWeightControl
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
@@ -1304,6 +1317,57 @@ struct MacSettingsWindowView: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var outlineWeightControl: some View {
+        HStack {
+            Text(L10n.tr("描边"))
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.primaryText)
+
+            Spacer()
+
+            HStack(spacing: 3) {
+                ForEach(MacSubtitleOutlineWeight.allCases) { weight in
+                    let isSelected = viewModel.subtitleOutlineWeight == weight
+                    Button {
+                        if reduceMotion {
+                            viewModel.subtitleOutlineWeight = weight
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                viewModel.subtitleOutlineWeight = weight
+                            }
+                        }
+                    } label: {
+                        Text(weight.displayName)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? theme.accentAmber : theme.secondaryText)
+                            .padding(.horizontal, 12)
+                            .frame(height: 24)
+                            .background(
+                                isSelected ? theme.amberTintFill : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                            )
+                            .overlay {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                        .strokeBorder(theme.strokeAmber, lineWidth: 0.75)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(L10n.tr("描边")) \(weight.displayName)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .background(theme.surfacePill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(theme.strokeGlass, lineWidth: 0.75)
+            }
+        }
     }
 
     private var appLanguageControl: some View {

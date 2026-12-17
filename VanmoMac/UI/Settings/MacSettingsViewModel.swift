@@ -37,6 +37,7 @@ final class MacSettingsViewModel: ObservableObject {
     @AppStorage(MacSubtitleStyleKeys.textColorKey) var subtitleTextColorHex = "#FFFFFFFF"
     @AppStorage(MacSubtitleStyleKeys.backgroundColorKey) var subtitleBackgroundColorHex = "#00000099"
     @AppStorage(MacSubtitleStyleKeys.positionKey) var subtitlePositionRaw = MacSubtitlePosition.bottom.rawValue
+    @AppStorage(MacSubtitleStylePreferences.outlineWeightKey) var subtitleOutlineWeightRaw = MacSubtitleOutlineWeight.medium.rawValue
 
     @AppStorage("library.autoScan") var libraryAutoScan = true
     @AppStorage("metadata.autoDownload") var metadataAutoDownload = true
@@ -95,6 +96,11 @@ final class MacSettingsViewModel: ObservableObject {
     var subtitlePosition: MacSubtitlePosition {
         get { MacSubtitlePosition(rawValue: subtitlePositionRaw) ?? .bottom }
         set { subtitlePositionRaw = newValue.rawValue }
+    }
+
+    var subtitleOutlineWeight: MacSubtitleOutlineWeight {
+        get { MacSubtitleOutlineWeight(rawValue: subtitleOutlineWeightRaw) ?? .medium }
+        set { subtitleOutlineWeightRaw = newValue.rawValue }
     }
 
     var appVersion: String {
@@ -216,6 +222,7 @@ final class MacSettingsViewModel: ObservableObject {
         subtitleTextColorHex = "#FFFFFFFF"
         subtitleBackgroundColorHex = "#00000099"
         subtitlePositionRaw = MacSubtitlePosition.bottom.rawValue
+        subtitleOutlineWeightRaw = MacSubtitleOutlineWeight.medium.rawValue
         libraryAutoScan = true
         metadataAutoDownload = true
         appearanceMode = .system

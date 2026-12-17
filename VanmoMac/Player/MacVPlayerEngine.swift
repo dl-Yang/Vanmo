@@ -92,6 +92,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private var audioTrackMap: [Int: AudioTrackID] = [:]
     private var embeddedSubtitleMap: [Int: SubtitleTrackID] = [:]
     private(set) var availableChapters: [VanmoCore.Chapter] = []
+    private(set) var hasRenderedVideoFrame = false
 
 #if DEBUG
     private var performanceLoadStartedAt: CFAbsoluteTime?
@@ -180,6 +181,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 #endif
         stateSubject.send(.loading)
         latestErrorMessage = nil
+        hasRenderedVideoFrame = false
         currentDurationSeconds = 0
         availableChapters = []
         audioTrackMap = [:]
@@ -316,6 +318,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         isPerformingLoad = false
         expectedInitialPosition = nil
         initialResumeGuardDeadline = 0
+        hasRenderedVideoFrame = false
         availableChapters = []
         audioTrackMap = [:]
         embeddedSubtitleMap = [:]
@@ -400,6 +403,11 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         scaleMode = mode
         player.setVideoConfiguration(Self.makeVideoOutputConfig(scaleMode: mode))
         surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
+    }
+
+    func currentThumbnail() -> NSImage? {
+        guard let cgImage = player.captureCurrentFrame() else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
     }
 
     func selectAudioTrack(index: Int) async {
@@ -980,6 +988,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             }
             surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
         case .firstFrame:
+            hasRenderedVideoFrame = true
             if let coordinator = player.pictureInPicture {
                 pictureInPicturePossibleSubject.send(coordinator.isPossible)
             }
@@ -997,6 +1006,9 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 #endif
         case .timeUpdated(let seconds):
             guard seconds.isFinite else { return }
+            if !hasRenderedVideoFrame, stateSubject.value == .playing, seconds > 0.05 {
+                hasRenderedVideoFrame = true
+            }
             if let expected = expectedInitialPosition, seconds >= expected - 1.0 {
                 expectedInitialPosition = nil
                 initialResumeGuardDeadline = 0

@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import AVKit
 import SwiftUI
 import VanmoCore
 
@@ -9,18 +11,18 @@ struct MacPlayerControlsOverlay: View {
     let showsLoadingChrome: Bool
     @Binding var activeDrawerTab: MacPlayerDrawerTab?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHoveringTimeline = false
     @State private var isDraggingTimeline = false
+    @State private var showChaptersPopover = false
 
     var body: some View {
         ZStack {
-            if activeDrawerTab != nil {
+            if activeDrawerTab != nil || showChaptersPopover {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            activeDrawerTab = nil
-                        }
+                        dismissFloatingPanels()
                     }
             }
 
@@ -31,9 +33,17 @@ struct MacPlayerControlsOverlay: View {
 
                 Spacer()
 
-                bottomCinemaDeckContainer
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 22)
+                VStack(alignment: .trailing, spacing: 10) {
+                    MacPlayerSkipIntroButton(
+                        viewModel: viewModel,
+                        timeline: viewModel.timeline,
+                        isSuppressedByScrub: isHoveringTimeline || isDraggingTimeline || showChaptersPopover
+                    )
+
+                    bottomCinemaDeckContainer
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 22)
             }
 
             if activeDrawerTab != nil {
@@ -46,7 +56,48 @@ struct MacPlayerControlsOverlay: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
+            }
+
+            if showChaptersPopover {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Spacer()
+                    MacPlayerChaptersPopover(
+                        viewModel: viewModel,
+                        timeline: viewModel.timeline,
+                        onDismiss: { showChaptersPopover = false }
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
+                    .padding(.trailing, 24)
+                    .padding(.bottom, 124)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+            }
+
+            if let notice = viewModel.playerNotice {
+                VStack {
+                    MacPlayerNoticeBanner(notice: notice) {
+                        viewModel.playerNotice = nil
+                    }
+                    .padding(.top, 68)
+                    Spacer()
+                }
+                .transition(.opacity)
+                .allowsHitTesting(true)
+            }
+        }
+    }
+
+    private func dismissFloatingPanels() {
+        if reduceMotion {
+            activeDrawerTab = nil
+            showChaptersPopover = false
+        } else {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                activeDrawerTab = nil
+                showChaptersPopover = false
             }
         }
     }
@@ -72,6 +123,15 @@ struct MacPlayerControlsOverlay: View {
                         toggleDrawer(.episodes)
                     }
                 }
+
+                headerDrawerPill(
+                    title: viewModel.videoQuality.displayName,
+                    isActive: activeDrawerTab == .quality
+                ) {
+                    toggleDrawer(.quality)
+                }
+                .help(L10n.tr("切换画质"))
+                .accessibilityLabel("\(L10n.tr("画质")): \(viewModel.videoQuality.displayName)")
 
                 headerDrawerPill(
                     title: L10n.tr("音频 / 字幕"),
@@ -148,12 +208,30 @@ struct MacPlayerControlsOverlay: View {
     }
 
     private func toggleDrawer(_ tab: MacPlayerDrawerTab) {
-        withAnimation(.easeInOut(duration: 0.18)) {
+        let update = {
+            showChaptersPopover = false
             if activeDrawerTab == tab || (tab == .subtitles && (activeDrawerTab == .audio || activeDrawerTab == .subtitles)) {
                 activeDrawerTab = nil
             } else {
                 activeDrawerTab = tab
             }
+        }
+        if reduceMotion {
+            update()
+        } else {
+            withAnimation(.easeInOut(duration: 0.18), update)
+        }
+    }
+
+    private func toggleChaptersPopover() {
+        let update = {
+            activeDrawerTab = nil
+            showChaptersPopover.toggle()
+        }
+        if reduceMotion {
+            update()
+        } else {
+            withAnimation(.easeInOut(duration: 0.18), update)
         }
     }
 
@@ -161,10 +239,21 @@ struct MacPlayerControlsOverlay: View {
 
     private var bottomCinemaDeckContainer: some View {
         VStack(spacing: 12) {
-            scrubberTimeline
+            if !viewModel.isLiveStream {
+                MacPlayerScrubberTimelineView(
+                    viewModel: viewModel,
+                    timeline: viewModel.timeline,
+                    isHoveringTimeline: $isHoveringTimeline,
+                    isDraggingTimeline: $isDraggingTimeline
+                )
+            }
 
             HStack {
-                leftTimeCluster
+                if viewModel.isLiveStream {
+                    liveBadge
+                } else {
+                    MacPlayerTimeDisplayView(timeline: viewModel.timeline)
+                }
                 Spacer(minLength: 12)
                 centerTransportCluster
                 Spacer(minLength: 12)
@@ -174,7 +263,7 @@ struct MacPlayerControlsOverlay: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .frame(maxWidth: MacDesignTokens.Layout.playerControlPanelWidth)
-        .frame(height: MacDesignTokens.Layout.playerControlPanelHeight)
+        .frame(height: viewModel.isLiveStream ? 66 : MacDesignTokens.Layout.playerControlPanelHeight)
         .background(
             MacDesignTokens.Cinema.panelGlass,
             in: RoundedRectangle(cornerRadius: MacDesignTokens.Layout.playerControlPanelRadius, style: .continuous)
@@ -186,138 +275,52 @@ struct MacPlayerControlsOverlay: View {
         .shadow(color: .black.opacity(0.7), radius: 22, y: 10)
     }
 
-    private var scrubberTimeline: some View {
-        GeometryReader { proxy in
-            let width = max(proxy.size.width, 1)
-            let playedFraction: Double = {
-                if let previewTime = viewModel.scrubPreviewTime, viewModel.duration > 0 {
-                    return min(max(previewTime / viewModel.duration, 0), 1)
-                }
-                return min(max(viewModel.progress, 0), 1)
-            }()
-            let thumbX = width * playedFraction
-
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(MacDesignTokens.Cinema.track)
-                    .frame(height: 3.5)
-
-                Capsule()
-                    .fill(Color.white.opacity(0.32))
-                    .frame(width: max(0, width * max(0, viewModel.cacheEnd - viewModel.cacheStart)), height: 3.5)
-                    .offset(x: width * viewModel.cacheStart)
-
-                Capsule()
-                    .fill(MacDesignTokens.Cinema.amber)
-                    .frame(width: max(0, thumbX), height: 3.5)
-
-                MacPawDotIndicator(size: 10, useCinemaGlow: true)
-                    .offset(x: min(max(thumbX - 5, 0), max(0, width - 10)))
-            }
-            .frame(height: 14)
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                guard viewModel.duration > 0 else { return }
-                switch phase {
-                case .active(let location):
-                    isHoveringTimeline = true
-                    if !isDraggingTimeline {
-                        viewModel.updateScrub(to: location.x / width)
-                    }
-                case .ended:
-                    isHoveringTimeline = false
-                    if !isDraggingTimeline {
-                        viewModel.clearScrubPreview()
-                    }
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        isDraggingTimeline = true
-                        viewModel.updateScrub(to: value.location.x / width)
-                    }
-                    .onEnded { value in
-                        isDraggingTimeline = false
-                        viewModel.commitScrub(to: value.location.x / width)
-                    }
-            )
-            .macBlocksWindowDrag()
-            .overlay(alignment: .topLeading) {
-                if let previewTime = viewModel.scrubPreviewTime, (isHoveringTimeline || isDraggingTimeline) {
-                    let cardWidth: CGFloat = 164
-                    let clampedX = min(max(thumbX - cardWidth / 2, 0), max(0, width - cardWidth))
-                    scrubPreviewCard(time: previewTime)
-                        .offset(x: clampedX, y: -124)
-                }
-            }
+    private var liveBadge: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(Color.red)
+                .frame(width: 7, height: 7)
+            Text("LIVE")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(MacDesignTokens.Cinema.textIvory)
         }
-        .frame(height: 14)
-    }
-
-    private func scrubPreviewCard(time: TimeInterval) -> some View {
-        ZStack(alignment: .top) {
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(MacDesignTokens.Cinema.panelGlass)
-
-                if let image = viewModel.scrubPreviewImage {
-                    Image(nsImage: image)
-                        .resizable()
-                        .scaledToFill()
-                }
-
-                LinearGradient(
-                    colors: [Color.clear, MacDesignTokens.catSilhouette.opacity(0.9)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 42)
-
-                Text(MacFormatters.playerTimestamp(time))
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    .foregroundStyle(MacDesignTokens.Cinema.amber)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 2.5)
-                    .background(MacDesignTokens.Cinema.panelGlass, in: Capsule())
-                    .padding(.bottom, 8)
-            }
-            .frame(width: 164, height: 92)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 1.15)
-            }
-            .shadow(color: .black.opacity(0.75), radius: 18, y: 8)
-            .padding(.top, 22)
-
-            Image("MacScrubPreviewCat")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 48, height: 30)
-                .offset(y: -4)
-        }
-        .allowsHitTesting(false)
-    }
-
-    private var leftTimeCluster: some View {
-        Text("\(MacFormatters.playerTimestamp(viewModel.currentTime))  /  \(MacFormatters.playerTimestamp(viewModel.duration))")
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Color.red.opacity(0.24), in: Capsule())
     }
 
     private var centerTransportCluster: some View {
-        HStack(spacing: 20) {
-            Button {
-                viewModel.skip(by: -15)
-            } label: {
-                Image("MacPlayerSkipBack15")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 20, height: 20)
+        HStack(spacing: 16) {
+            if viewModel.canSelectEpisode {
+                Button {
+                    Task { await viewModel.playPreviousEpisode() }
+                } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canGoPreviousEpisode)
+                .opacity(viewModel.canGoPreviousEpisode ? 1 : 0.35)
+                .help(L10n.tr("上一集"))
+                .accessibilityLabel(L10n.tr("上一集"))
             }
-            .buttonStyle(.plain)
-            .help(L10n.tr("后退 15 秒"))
+
+            if !viewModel.isLiveStream {
+                Button {
+                    viewModel.skip(by: -15)
+                } label: {
+                    Image("MacPlayerSkipBack15")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("后退 15 秒"))
+                .accessibilityLabel(L10n.tr("后退 15 秒"))
+            }
 
             Button(action: viewModel.togglePlayPause) {
                 Group {
@@ -348,24 +351,71 @@ struct MacPlayerControlsOverlay: View {
                     : (viewModel.playbackState == .playing ? L10n.tr("暂停") : L10n.tr("播放"))
             )
 
-            Button {
-                viewModel.skip(by: 15)
-            } label: {
-                Image("MacPlayerSkipFwd15")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 20, height: 20)
+            if !viewModel.isLiveStream {
+                Button {
+                    viewModel.skip(by: 15)
+                } label: {
+                    Image("MacPlayerSkipFwd15")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("前进 15 秒"))
+                .accessibilityLabel(L10n.tr("前进 15 秒"))
             }
-            .buttonStyle(.plain)
-            .help(L10n.tr("前进 15 秒"))
+
+            if viewModel.canSelectEpisode {
+                Button {
+                    Task { await viewModel.playNextEpisode() }
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canGoNextEpisode)
+                .opacity(viewModel.canGoNextEpisode ? 1 : 0.35)
+                .help(L10n.tr("下一集"))
+                .accessibilityLabel(L10n.tr("下一集"))
+            }
         }
     }
 
     private var rightUtilityCluster: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             rateAndScaleMenu
 
+            if !viewModel.isLiveStream {
+                Button(action: toggleChaptersPopover) {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(
+                            showChaptersPopover
+                                ? MacDesignTokens.Cinema.amber
+                                : MacDesignTokens.Cinema.textIvory
+                        )
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(L10n.tr("章节与片头"))
+                .accessibilityLabel(L10n.tr("章节与片头"))
+            }
+
             volumeSliderGroup
+
+            MacAirPlayRouteButton(
+                player: viewModel.usesVPlayer ? nil : (viewModel.supportsVideoAirPlay ? viewModel.player : nil),
+                onWillPresentRoutes: {
+                    viewModel.notifyAirPlayRoutesOpeningIfNeeded()
+                }
+            )
+            .frame(width: 24, height: 24)
+            .help(L10n.tr("投屏"))
+            .accessibilityLabel(L10n.tr("投屏"))
 
             if viewModel.isPictureInPictureSupported {
                 Button(action: viewModel.togglePictureInPicture) {
@@ -402,6 +452,7 @@ struct MacPlayerControlsOverlay: View {
             }
             .buttonStyle(.plain)
             .help(L10n.tr("切换全屏"))
+            .accessibilityLabel(L10n.tr("切换全屏"))
         }
     }
 
@@ -467,6 +518,7 @@ struct MacPlayerControlsOverlay: View {
                 .frame(width: 16, height: 16)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(viewModel.volume > 0.01 ? L10n.tr("静音") : L10n.tr("取消静音"))
 
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
@@ -534,6 +586,392 @@ struct MacPlayerControlsOverlay: View {
     }
 }
 
+// MARK: - Isolated Timeline Subviews
+
+private struct MacPlayerScrubberTimelineView: View {
+    let viewModel: MacPlayerViewModel
+    @ObservedObject var timeline: MacPlayerTimelineState
+    @Binding var isHoveringTimeline: Bool
+    @Binding var isDraggingTimeline: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = max(proxy.size.width, 1)
+            let playedFraction: Double = {
+                if let previewTime = timeline.scrubPreviewTime, timeline.duration > 0 {
+                    return min(max(previewTime / timeline.duration, 0), 1)
+                }
+                return timeline.progress
+            }()
+            let thumbX = width * playedFraction
+
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(MacDesignTokens.Cinema.track)
+                    .frame(height: 3.5)
+
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: max(0, width * max(0, timeline.cacheEnd - timeline.cacheStart)), height: 3.5)
+                    .offset(x: width * timeline.cacheStart)
+
+                Capsule()
+                    .fill(MacDesignTokens.Cinema.amber)
+                    .frame(width: max(0, thumbX), height: 3.5)
+
+                MacPawDotIndicator(size: 10, useCinemaGlow: true)
+                    .offset(x: min(max(thumbX - 5, 0), max(0, width - 10)))
+            }
+            .frame(height: 14)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                guard timeline.duration > 0 else { return }
+                switch phase {
+                case .active(let location):
+                    isHoveringTimeline = true
+                    if !isDraggingTimeline {
+                        viewModel.updateScrub(to: location.x / width)
+                    }
+                case .ended:
+                    isHoveringTimeline = false
+                    if !isDraggingTimeline {
+                        viewModel.clearScrubPreview()
+                    }
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        isDraggingTimeline = true
+                        viewModel.updateScrub(to: value.location.x / width)
+                    }
+                    .onEnded { value in
+                        isDraggingTimeline = false
+                        viewModel.commitScrub(to: value.location.x / width)
+                    }
+            )
+            .macBlocksWindowDrag()
+            .overlay(alignment: .topLeading) {
+                if let previewTime = timeline.scrubPreviewTime, (isHoveringTimeline || isDraggingTimeline) {
+                    let cardWidth: CGFloat = 164
+                    let clampedX = min(max(thumbX - cardWidth / 2, 0), max(0, width - cardWidth))
+                    scrubPreviewCard(time: previewTime, image: timeline.scrubPreviewImage)
+                        .offset(x: clampedX, y: -124)
+                }
+            }
+        }
+        .frame(height: 14)
+    }
+
+    private func scrubPreviewCard(time: TimeInterval, image: NSImage?) -> some View {
+        ZStack(alignment: .top) {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(MacDesignTokens.Cinema.panelGlass)
+
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+
+                LinearGradient(
+                    colors: [Color.clear, MacDesignTokens.catSilhouette.opacity(0.9)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 42)
+
+                Text(MacFormatters.playerTimestamp(time))
+                    .font(.system(size: 11, weight: .bold).monospacedDigit())
+                    .foregroundStyle(MacDesignTokens.Cinema.amber)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 2.5)
+                    .background(MacDesignTokens.Cinema.panelGlass, in: Capsule())
+                    .padding(.bottom, 8)
+            }
+            .frame(width: 164, height: 92)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 1.15)
+            }
+            .shadow(color: .black.opacity(0.75), radius: 18, y: 8)
+            .padding(.top, 22)
+
+            Image("MacScrubPreviewCat")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 48, height: 30)
+                .offset(y: -4)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct MacPlayerTimeDisplayView: View {
+    @ObservedObject var timeline: MacPlayerTimelineState
+
+    var body: some View {
+        Text("\(MacFormatters.playerTimestamp(timeline.currentTime))  /  \(MacFormatters.playerTimestamp(timeline.duration))")
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+    }
+}
+
+private struct MacPlayerSkipIntroButton: View {
+    @ObservedObject var viewModel: MacPlayerViewModel
+    @ObservedObject var timeline: MacPlayerTimelineState
+    let isSuppressedByScrub: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let introWindow = viewModel.introWindow,
+           !viewModel.isLiveStream,
+           !isSuppressedByScrub,
+           introWindow.contains(timeline.displayTime) {
+            Button {
+                viewModel.skipIntro()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.amber)
+
+                    Text(L10n.tr("跳过片头"))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.amber)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(MacDesignTokens.Cinema.amberTint, in: Capsule())
+                .background(MacDesignTokens.Cinema.panelGlass, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 0.95)
+                }
+                .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("\(L10n.tr("跳过片头")) (S)")
+            .accessibilityLabel(L10n.tr("跳过片头"))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+        }
+    }
+}
+
+private struct MacPlayerChaptersPopover: View {
+    @ObservedObject var viewModel: MacPlayerViewModel
+    @ObservedObject var timeline: MacPlayerTimelineState
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L10n.tr("章节与片头"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+                Spacer()
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("关闭"))
+            }
+
+            if viewModel.chapters.isEmpty {
+                Text(L10n.tr("暂无章节"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(MacDesignTokens.Cinema.textDim)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(spacing: 5) {
+                        ForEach(viewModel.chapters) { chapter in
+                            let isCurrent = timeline.currentTime >= chapter.startTime.seconds
+                                && timeline.currentTime < chapter.endTime.seconds
+                            Button {
+                                viewModel.seekToChapter(chapter)
+                                onDismiss()
+                            } label: {
+                                HStack(spacing: 9) {
+                                    if isCurrent {
+                                        MacPawDotIndicator(size: 9, useCinemaGlow: true)
+                                    } else {
+                                        Color.clear.frame(width: 9, height: 9)
+                                    }
+                                    Text(chapter.title)
+                                        .font(.system(size: 12, weight: isCurrent ? .semibold : .medium))
+                                        .foregroundStyle(isCurrent ? MacDesignTokens.Cinema.textIvory : MacDesignTokens.Cinema.textMuted)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(chapter.displayTime)
+                                        .font(.system(size: 10.5).monospacedDigit())
+                                        .foregroundStyle(isCurrent ? MacDesignTokens.Cinema.amber : MacDesignTokens.Cinema.textDim)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(
+                                    isCurrent ? MacDesignTokens.Cinema.amberTint : MacDesignTokens.Cinema.surfaceRow,
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                )
+                                .overlay {
+                                    if isCurrent {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 0.8)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 220)
+            }
+
+            Rectangle()
+                .fill(MacDesignTokens.Cinema.strokeGlass)
+                .frame(height: 0.75)
+
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.markIntroEnd()
+                    onDismiss()
+                } label: {
+                    Text(L10n.tr("将当前时间设为片头结束"))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.amber)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background(MacDesignTokens.Cinema.amberTint, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 0.8)
+                        }
+                }
+                .buttonStyle(.plain)
+
+                if viewModel.hasManualIntroMark {
+                    Button {
+                        viewModel.clearManualIntroEnd()
+                        onDismiss()
+                    } label: {
+                        Text(L10n.tr("清除"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(MacDesignTokens.Cinema.surfacePill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.tr("清除片头标记"))
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 288)
+        .background(
+            MacDesignTokens.Cinema.drawerGlass,
+            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(MacDesignTokens.Cinema.strokeGlass, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.75), radius: 22, y: 12)
+    }
+}
+
+private struct MacPlayerNoticeBanner: View {
+    let notice: MacPlayerNotice
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(MacDesignTokens.Cinema.amber)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(notice.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+                if let message = notice.message, !message.isEmpty {
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                }
+            }
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("关闭"))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(MacDesignTokens.Cinema.drawerGlass, in: Capsule())
+        .overlay {
+            Capsule()
+                .strokeBorder(MacDesignTokens.Cinema.strokeGlass, lineWidth: 0.9)
+        }
+        .shadow(color: .black.opacity(0.6), radius: 14, y: 6)
+    }
+}
+
+private struct MacAirPlayRouteButton: NSViewRepresentable {
+    let player: AVPlayer?
+    let onWillPresentRoutes: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onWillPresentRoutes: onWillPresentRoutes)
+    }
+
+    func makeNSView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.isRoutePickerButtonBordered = false
+        let ivory = NSColor(red: 244 / 255, green: 239 / 255, blue: 230 / 255, alpha: 1)
+        let amber = NSColor(red: 255 / 255, green: 181 / 255, blue: 71 / 255, alpha: 1)
+        picker.setRoutePickerButtonColor(ivory, for: .normal)
+        picker.setRoutePickerButtonColor(ivory, for: .normalHighlighted)
+        picker.setRoutePickerButtonColor(amber, for: .active)
+        picker.setRoutePickerButtonColor(amber, for: .activeHighlighted)
+        picker.player = player
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateNSView(_ picker: AVRoutePickerView, context: Context) {
+        context.coordinator.onWillPresentRoutes = onWillPresentRoutes
+        if picker.player !== player {
+            picker.player = player
+        }
+    }
+
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onWillPresentRoutes: () -> Void
+
+        init(onWillPresentRoutes: @escaping () -> Void) {
+            self.onWillPresentRoutes = onWillPresentRoutes
+        }
+
+        func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            onWillPresentRoutes()
+        }
+    }
+}
+
 private extension View {
     func macBlocksWindowDrag() -> some View {
         modifier(MacWindowDragBlocker())
@@ -597,7 +1035,7 @@ private struct MacPlayerLoadingArc: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             let turns = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
             Circle()
                 .trim(from: 0.08, to: 0.38)

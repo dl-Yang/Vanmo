@@ -4,6 +4,7 @@ import VanmoCore
 enum MacPlayerDrawerTab: String, CaseIterable, Identifiable {
     case audio
     case subtitles
+    case quality
     case episodes
 
     var id: String { rawValue }
@@ -12,20 +13,24 @@ enum MacPlayerDrawerTab: String, CaseIterable, Identifiable {
         switch self {
         case .audio: L10n.tr("音轨")
         case .subtitles: L10n.tr("字幕")
+        case .quality: L10n.tr("画质")
         case .episodes: L10n.tr("选集")
         }
     }
 }
 
-/// 右侧悬浮三合一毛玻璃抽屉（`Audio | Subtitles | Episodes`），对齐 Figma `169:942`。
+/// 右侧悬浮多标签毛玻璃抽屉（`Audio | Subtitles | Quality | Episodes`），对齐 Figma `169:942`。
 struct MacPlayerTrackDrawer: View {
     @ObservedObject var viewModel: MacPlayerViewModel
     @Binding var activeTab: MacPlayerDrawerTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showOnlineSubtitles = false
     @State private var showStyleControls = false
 
     private var availableTabs: [MacPlayerDrawerTab] {
-        viewModel.canSelectEpisode ? [.audio, .subtitles, .episodes] : [.audio, .subtitles]
+        viewModel.canSelectEpisode
+            ? [.audio, .subtitles, .quality, .episodes]
+            : [.audio, .subtitles, .quality]
     }
 
     private var currentTab: MacPlayerDrawerTab {
@@ -44,6 +49,8 @@ struct MacPlayerTrackDrawer: View {
                 audioTracksContent
             case .subtitles:
                 subtitlesContent
+            case .quality:
+                qualityContent
             case .episodes:
                 MacEpisodeSelectorDrawerContent(viewModel: viewModel) {
                     activeTab = nil
@@ -70,12 +77,18 @@ struct MacPlayerTrackDrawer: View {
             ForEach(availableTabs) { tab in
                 let isSelected = currentTab == tab
                 Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    if reduceMotion {
                         activeTab = tab
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            activeTab = tab
+                        }
                     }
                 } label: {
                     Text(tab.title)
                         .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(isSelected ? MacDesignTokens.Cinema.amber : MacDesignTokens.Cinema.textMuted)
                         .frame(maxWidth: .infinity)
                         .frame(height: 28)
@@ -92,6 +105,7 @@ struct MacPlayerTrackDrawer: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(3)
@@ -119,6 +133,27 @@ struct MacPlayerTrackDrawer: View {
                         ) {
                             viewModel.selectAudioTrack(track.id)
                         }
+                    }
+                }
+            }
+        }
+        .frame(maxHeight: 280)
+    }
+
+    // MARK: - Quality Tab
+
+    private var qualityContent: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 6) {
+                ForEach(viewModel.availableVideoQualities, id: \.self) { quality in
+                    let isSelected = viewModel.videoQuality == quality
+                    trackRow(
+                        title: quality.displayName,
+                        detail: quality == .original ? L10n.tr("原始码率") : L10n.tr("转码输出"),
+                        isSelected: isSelected
+                    ) {
+                        viewModel.setVideoQuality(quality)
+                        activeTab = nil
                     }
                 }
             }
@@ -158,12 +193,18 @@ struct MacPlayerTrackDrawer: View {
             }
             .frame(maxHeight: 220)
 
-            // Search OpenSubtitles Link
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                if reduceMotion {
                     showOnlineSubtitles.toggle()
                     if showOnlineSubtitles && viewModel.onlineSubtitleResults.isEmpty {
                         viewModel.searchOnlineSubtitles()
+                    }
+                } else {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showOnlineSubtitles.toggle()
+                        if showOnlineSubtitles && viewModel.onlineSubtitleResults.isEmpty {
+                            viewModel.searchOnlineSubtitles()
+                        }
                     }
                 }
             } label: {
@@ -187,10 +228,13 @@ struct MacPlayerTrackDrawer: View {
                 onlineSubtitlesSection
             }
 
-            // 字幕样式与时间偏移（可折叠）
             Button {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                if reduceMotion {
                     showStyleControls.toggle()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showStyleControls.toggle()
+                    }
                 }
             } label: {
                 HStack {
@@ -275,6 +319,43 @@ struct MacPlayerTrackDrawer: View {
                 )
                 .font(.system(size: 11))
                 .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+            }
+
+            HStack {
+                Text(L10n.tr("描边"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                Spacer()
+                HStack(spacing: 2) {
+                    ForEach(MacSubtitleOutlineWeight.allCases) { weight in
+                        let selected = viewModel.subtitleStyle.outlineWeight == weight
+                        Button {
+                            viewModel.subtitleStyle.outlineWeight = weight
+                        } label: {
+                            Text(weight.displayName)
+                                .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? MacDesignTokens.Cinema.amber : MacDesignTokens.Cinema.textMuted)
+                                .padding(.horizontal, 8)
+                                .frame(height: 22)
+                                .background(
+                                    selected ? MacDesignTokens.Cinema.amberTint : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 0.75)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(L10n.tr("描边")) \(weight.displayName)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(MacDesignTokens.Cinema.surfacePill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             HStack(spacing: 6) {

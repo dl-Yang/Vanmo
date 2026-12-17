@@ -181,6 +181,9 @@ final class MacAppState: ObservableObject {
     @Published var routeContainerItem: MediaItem?
     @Published private(set) var isPlayerPlaying = false
     @Published private(set) var isPlayerPictureInPictureActive = false
+    @Published private(set) var canPlayPreviousEpisode = false
+    @Published private(set) var canPlayNextEpisode = false
+    @Published private(set) var canSkipIntro = false
     /// 删除连接前发出，供收藏等本地 StateObject 在下一帧清理。
     @Published private(set) var mediaPurgeEvent: MacMediaPurgeEvent?
     /// 任意入口收藏变更后递增；Favorites 未挂载时也能在下次进入时强制 reload。
@@ -536,6 +539,9 @@ final class MacAppState: ObservableObject {
         activePlayerViewModel = viewModel
         isPlayerPlaying = viewModel.isPlaying
         isPlayerPictureInPictureActive = viewModel.isPictureInPictureActive
+        canPlayPreviousEpisode = viewModel.canGoPreviousEpisode
+        canPlayNextEpisode = viewModel.canGoNextEpisode
+        canSkipIntro = viewModel.canSkipIntro
     }
 
     func syncPlayerPlayingState(_ isPlaying: Bool) {
@@ -546,10 +552,22 @@ final class MacAppState: ObservableObject {
         isPlayerPictureInPictureActive = isActive
     }
 
+    func syncPlayerNavigationState(canGoPrevious: Bool, canGoNext: Bool) {
+        canPlayPreviousEpisode = canGoPrevious
+        canPlayNextEpisode = canGoNext
+    }
+
+    func syncPlayerSkipIntroState(_ canSkip: Bool) {
+        canSkipIntro = canSkip
+    }
+
     func unregisterActivePlayer() {
         activePlayerViewModel = nil
         isPlayerPlaying = false
         isPlayerPictureInPictureActive = false
+        canPlayPreviousEpisode = false
+        canPlayNextEpisode = false
+        canSkipIntro = false
     }
 
     func presentAddConnection() {

@@ -60,6 +60,24 @@ struct VanmoMacApp: App {
                 }
                 .keyboardShortcut(.rightArrow, modifiers: [])
 
+                Button(L10n.tr("跳过片头")) {
+                    MacPlayerCommandRouter.post(.macPlayerSkipIntro)
+                }
+                .keyboardShortcut("s", modifiers: [])
+                .disabled(!appState.canSkipIntro)
+
+                Button(L10n.tr("上一集")) {
+                    MacPlayerCommandRouter.post(.macPlayerPreviousEpisode)
+                }
+                .keyboardShortcut("[", modifiers: [])
+                .disabled(!appState.canPlayPreviousEpisode)
+
+                Button(L10n.tr("下一集")) {
+                    MacPlayerCommandRouter.post(.macPlayerNextEpisode)
+                }
+                .keyboardShortcut("]", modifiers: [])
+                .disabled(!appState.canPlayNextEpisode)
+
                 Divider()
 
                 Button(L10n.tr("增大音量")) {

@@ -43,7 +43,7 @@ struct MacPlayerView: View {
 
     var body: some View {
         configuredSurface
-            .onChange(of: viewModel.currentTime) { _, newTime in
+            .onReceive(viewModel.timeline.$currentTime) { newTime in
                 lastPlaybackAdvance = Date()
                 playbackStalled = false
                 if viewModel.playbackState == .playing, !hasPlaybackAdvancedSinceLoad, newTime.isFinite {
@@ -54,6 +54,10 @@ struct MacPlayerView: View {
                     } else {
                         startupBaselineTime = newTime
                     }
+                }
+                let canSkip = viewModel.canSkipIntro
+                if appState.canSkipIntro != canSkip {
+                    appState.syncPlayerSkipIntroState(canSkip)
                 }
                 reconcileLoadingChrome()
             }
@@ -72,6 +76,24 @@ struct MacPlayerView: View {
                     playbackStalled = false
                 }
                 reconcileLoadingChrome()
+            }
+            .onChange(of: viewModel.episodeGroups) { _, _ in
+                appState.syncPlayerNavigationState(
+                    canGoPrevious: viewModel.canGoPreviousEpisode,
+                    canGoNext: viewModel.canGoNextEpisode
+                )
+            }
+            .onChange(of: viewModel.currentEpisodeID) { _, _ in
+                appState.syncPlayerNavigationState(
+                    canGoPrevious: viewModel.canGoPreviousEpisode,
+                    canGoNext: viewModel.canGoNextEpisode
+                )
+            }
+            .onChange(of: viewModel.introWindow) { _, _ in
+                let canSkip = viewModel.canSkipIntro
+                if appState.canSkipIntro != canSkip {
+                    appState.syncPlayerSkipIntroState(canSkip)
+                }
             }
             .onChange(of: debugHoldLoading) { _, _ in
                 reconcileLoadingChrome()
@@ -101,7 +123,6 @@ struct MacPlayerView: View {
             return
         }
 
-        // 1. 初始加载或显式暂停/结束/报错：立即响应，不引入多余延迟。
         if debugHoldLoading {
             setDisplayedLoadingChromeImmediately(true)
             return
@@ -117,13 +138,10 @@ struct MacPlayerView: View {
             break
         }
 
-        // 若已在向同一目标值防抖计时，不重置计时器，避免每 100ms 一次的 currentTime 推进把灭灯计时饿死。
         if pendingLoadingChromeTarget == wants, loadingChromeTask != nil {
             return
         }
 
-        // 2. 起播后进入缓冲/卡顿：延迟 350ms 再亮灯，过滤掉瞬时微缓冲闪烁；
-        //    退出缓冲恢复播放：持续稳定播放 250ms 再灭灯，避免多次连续缓冲间出现灭→亮→灭抖动。
         let delay: Duration = wants ? .milliseconds(350) : .milliseconds(250)
         loadingChromeTask?.cancel()
         pendingLoadingChromeTarget = wants
@@ -236,6 +254,21 @@ struct MacPlayerView: View {
                 viewModel.togglePictureInPicture()
                 return .handled
             }
+            .onKeyPress(characters: CharacterSet(charactersIn: "sS")) { press in
+                guard press.modifiers.isEmpty, viewModel.canSkipIntro else { return .ignored }
+                viewModel.skipIntro()
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "[")) { press in
+                guard press.modifiers.isEmpty, viewModel.canGoPreviousEpisode else { return .ignored }
+                Task { await viewModel.playPreviousEpisode() }
+                return .handled
+            }
+            .onKeyPress(characters: CharacterSet(charactersIn: "]")) { press in
+                guard press.modifiers.isEmpty, viewModel.canGoNextEpisode else { return .ignored }
+                Task { await viewModel.playNextEpisode() }
+                return .handled
+            }
             .onKeyPress(.escape) {
                 closePlayer()
                 return .handled
@@ -265,6 +298,15 @@ struct MacPlayerView: View {
             .onReceive(NotificationCenter.default.publisher(for: .macPlayerTogglePictureInPicture)) { _ in
                 viewModel.togglePictureInPicture()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .macPlayerPreviousEpisode)) { _ in
+                Task { await viewModel.playPreviousEpisode() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .macPlayerNextEpisode)) { _ in
+                Task { await viewModel.playNextEpisode() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .macPlayerSkipIntro)) { _ in
+                viewModel.skipIntro()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .macPlayerClose)) { _ in
                 closePlayer()
             }
@@ -289,8 +331,15 @@ struct MacPlayerView: View {
                     configureRevision: viewModel.avPlayerSurfaceRevision,
                     pictureInPicture: viewModel.avPictureInPicture
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+            }
+
+            if let holdImage = viewModel.qualityHoldImage {
+                MacQualityHoldFrame(image: holdImage, scaleMode: viewModel.config.scaleMode)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
 
             if !viewModel.isPictureInPictureActive {
@@ -315,8 +364,8 @@ struct MacPlayerView: View {
 
                 MacPlayerControlsOverlay(
                     viewModel: viewModel,
-                    item: appState.playerItem,
-                    title: appState.playerItem?.displayTitle ?? appState.playerItem?.title ?? L10n.tr("播放器"),
+                    item: viewModel.currentMediaItem,
+                    title: viewModel.playerDisplayTitle,
                     showsLoadingChrome: showsLoadingChrome,
                     activeDrawerTab: $activeDrawerTab
                 )
@@ -392,8 +441,6 @@ struct MacPlayerView: View {
     }
 
 #if DEBUG
-    /// `VANMO_DEBUG_PLAYER_SCRIPT=seek:0.6,seek:0.2,pause,resume,wait:10,close`：首次进入 playing 后每步间隔 4 秒执行。
-    /// `close` 走窗口 `performClose`，与点击红色关闭按钮的收尾路径一致。
     private func runDebugPlayerScriptIfNeeded() async {
         guard let script = ProcessInfo.processInfo.environment["VANMO_DEBUG_PLAYER_SCRIPT"] else { return }
         let steps = script.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
@@ -428,12 +475,37 @@ struct MacPlayerView: View {
     }
 }
 
+private struct MacQualityHoldFrame: View {
+    let image: NSImage
+    let scaleMode: VideoScaleMode
+
+    var body: some View {
+        GeometryReader { proxy in
+            frameImage
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+        }
+    }
+
+    @ViewBuilder
+    private var frameImage: some View {
+        switch scaleMode {
+        case .fit:
+            Image(nsImage: image).resizable().scaledToFit()
+        case .fill:
+            Image(nsImage: image).resizable().scaledToFill()
+        case .stretch:
+            Image(nsImage: image).resizable()
+        }
+    }
+}
+
 private struct ScreenEdgeLoadingLight: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var startDate = Date()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { timeline in
             let phase = reduceMotion ? 0 : Self.phase(since: startDate, at: timeline.date)
             EdgeCometStroke(phase: phase, cornerRadius: 16)
         }
@@ -454,7 +526,6 @@ private struct EdgeCometStroke: View {
 
     private let cometLength: CGFloat = 0.14
     private let coreWidth: CGFloat = 3.5
-    /// Outermost first, so each brighter layer draws over the wider bloom beneath it.
     private static let glowLayers: [(lineWidth: CGFloat, opacity: Double, blur: CGFloat)] = [
         (28, 0.3, 12),
         (13, 0.5, 4.5),
@@ -480,8 +551,6 @@ private struct EdgeCometStroke: View {
         .allowsHitTesting(false)
     }
 
-    /// `Path(roundedRect:)` starts at the middle of the right edge; the comet must enter through the top-left corner instead.
-    /// Falls back to the original path if the left edge has no straight segment.
     private static func pathStartingAtTopLeft(_ path: Path) -> Path {
         var origin: CGPoint?
         var segments: [Path.Element] = []

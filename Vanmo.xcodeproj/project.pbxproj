@@ -27,6 +27,7 @@
 		18C063410011D1BAE4E03928 /* OAuthPresentationContextProvider+UIKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40B8F6353F818D4B07C53870 /* OAuthPresentationContextProvider+UIKit.swift */; };
 		197EEEB941D6C6F3220D8584 /* BrowserViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6C0E5923BE6FFCEFCB6C4DC /* BrowserViewModel.swift */; };
 		19F187013D321DEF128AA9B3 /* YandexLoginAuthenticator.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD0AB0B38D14263D2046ED37 /* YandexLoginAuthenticator.swift */; };
+		1A1CB8FC4D8EDCEBB9034F7B /* MacHlsSegmentFixServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF14634700B6FA5B207F4B5D /* MacHlsSegmentFixServer.swift */; };
 		1AF2B09C006AF39CD9B4406F /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4FD492D409C7B0BA75E6B39 /* SettingsView.swift */; };
 		1BB6DD34A9CDD2708545EDA2 /* SecondFloorItemView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68ADF359717CDE03BB014EA2 /* SecondFloorItemView.swift */; };
 		1E735018D241A079551DD36F /* VPlayerVideoThumbnailExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD1424E8324493136B192796 /* VPlayerVideoThumbnailExtractor.swift */; };
@@ -40,6 +41,7 @@
 		2A43B7ABEB9CA37FF075FF5E /* VPlayerVideoThumbnailExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA06D5034CF05FFAB46E27A3 /* VPlayerVideoThumbnailExtractor.swift */; };
 		2B48C6E456E336E0A5E9836A /* localFolder_sidebar.png in Resources */ = {isa = PBXBuildFile; fileRef = 1EBDB23A4EA8D15C31C200FC /* localFolder_sidebar.png */; };
 		2BCE6B2C8BF8958400994F81 /* DominantColorExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75DD80E300987DB0FA023D4B /* DominantColorExtractor.swift */; };
+		2CAF12FBBCC4E6F6292CC542 /* MacNowPlayingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C092CAF41E5DDA9F7BA883A /* MacNowPlayingController.swift */; };
 		2DD0D4B83BF763364628E6FC /* PosterCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7719C17F340864CF4664CC1 /* PosterCard.swift */; };
 		30959071F71C0B440438117B /* MacMediaDetailStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D8461209C8EBA629A3ED361 /* MacMediaDetailStore.swift */; };
 		33030BB28F0651F4D6C37E29 /* MacScrubPreviewLane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BFB779268316F391CC667A6 /* MacScrubPreviewLane.swift */; };
@@ -329,6 +331,7 @@
 		898928A3506370EB7FCD0FF8 /* PlatformCompatibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformCompatibility.swift; sourceTree = "<group>"; };
 		8A20D39765496E942D610EFB /* MacSettingsViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSettingsViewModel.swift; sourceTree = "<group>"; };
 		8B22EF2392F0BE84158D16C5 /* MacVPlayerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacVPlayerEngine.swift; sourceTree = "<group>"; };
+		8C092CAF41E5DDA9F7BA883A /* MacNowPlayingController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacNowPlayingController.swift; sourceTree = "<group>"; };
 		8C440DE29C5B79DC7AC5825B /* MacMediaCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMediaCards.swift; sourceTree = "<group>"; };
 		8DE0449D9F007EC560A96AC1 /* AirPlayRouteButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayRouteButton.swift; sourceTree = "<group>"; };
 		9142879B3AF4CF446473F7C7 /* smb.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = smb.png; sourceTree = "<group>"; };
@@ -421,6 +424,7 @@
 		F812470B726A58A1E72EB22C /* MacSearchViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacSearchViewModel.swift; sourceTree = "<group>"; };
 		FAE01D009AD30867E0E07D15 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		FE32895B73644B009BEC9758 /* PlayerProgressBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerProgressBar.swift; sourceTree = "<group>"; };
+		FF14634700B6FA5B207F4B5D /* MacHlsSegmentFixServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHlsSegmentFixServer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -929,7 +933,9 @@
 			children = (
 				DA597E508F1FD4192290F715 /* MacAVPlayerView.swift */,
 				259F1B52F67CBB129B0214E9 /* MacEpisodeSelectorView.swift */,
+				FF14634700B6FA5B207F4B5D /* MacHlsSegmentFixServer.swift */,
 				4C6BDDB2CF6F1E7BB4CB1DCB /* MacLocalFilePlayback.swift */,
+				8C092CAF41E5DDA9F7BA883A /* MacNowPlayingController.swift */,
 				1F280E2A3DEE8284306203CA /* MacPlayerCommands.swift */,
 				93D8C775D60C0C27275EBC99 /* MacPlayerControlsOverlay.swift */,
 				016853DC64C190C2D1534598 /* MacPlayerEngineFactory.swift */,
@@ -1349,6 +1355,7 @@
 				727109E7EF5C00486792D48D /* MacFormatters.swift in Sources */,
 				DD63854EBFCF830BA275350B /* MacHeaderToolbar.swift in Sources */,
 				F6BA5C91FFCA48059F3E3AC0 /* MacHistoryListView.swift in Sources */,
+				1A1CB8FC4D8EDCEBB9034F7B /* MacHlsSegmentFixServer.swift in Sources */,
 				93D79E4B24BB123992D01808 /* MacHomeCollectionCache.swift in Sources */,
 				A17779D3C9E993EEC64D149D /* MacLibraryEmptyStateView.swift in Sources */,
 				AB24AEB3269D3234A4551928 /* MacLibraryHomeView.swift in Sources */,
@@ -1363,6 +1370,7 @@
 				25D8FD991949077AE1C99852 /* MacMediaDetailView.swift in Sources */,
 				6F994896E9F4472385DB92DD /* MacMediaItemContextMenu.swift in Sources */,
 				E26B09812679EA5577216C17 /* MacMediaListRow.swift in Sources */,
+				2CAF12FBBCC4E6F6292CC542 /* MacNowPlayingController.swift in Sources */,
 				DC9562451E2BA559CAD83594 /* MacPlayerCommands.swift in Sources */,
 				A17971186D7534886BB049DB /* MacPlayerControlsOverlay.swift in Sources */,
 				3EFA715844D71EB6643A63B4 /* MacPlayerEngineFactory.swift in Sources */,

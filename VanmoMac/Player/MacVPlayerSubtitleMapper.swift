@@ -9,6 +9,7 @@ enum MacVPlayerSubtitleMapper {
         guard !events.isEmpty else { return nil }
 
         var bitmapImage: NSImage?
+        var bitmapMetadata: MacBitmapSubtitleMetadata?
         var primaryPlacement: MacSubtitlePlacement?
         let combined = NSMutableAttributedString()
         var plainLines: [String] = []
@@ -21,6 +22,15 @@ enum MacVPlayerSubtitleMapper {
                     bitmapImage = NSImage(
                         cgImage: bitmap.image,
                         size: NSSize(width: bitmap.image.width, height: bitmap.image.height)
+                    )
+                    bitmapMetadata = MacBitmapSubtitleMetadata(
+                        canvasSize: CGSize(width: bitmap.canvas.width, height: bitmap.canvas.height),
+                        rect: CGRect(
+                            x: bitmap.rect.x,
+                            y: bitmap.rect.y,
+                            width: bitmap.rect.width,
+                            height: bitmap.rect.height
+                        )
                     )
                 }
                 if primaryPlacement == nil {
@@ -64,7 +74,8 @@ enum MacVPlayerSubtitleMapper {
             text: plain.isEmpty ? nil : plain,
             attributedText: (hasStyledRuns || primaryPlacement != nil) && combined.length > 0 ? combined : nil,
             image: bitmapImage,
-            placement: primaryPlacement
+            placement: primaryPlacement,
+            bitmapMetadata: bitmapMetadata
         )
     }
 
@@ -148,19 +159,36 @@ enum MacVPlayerSubtitleMapper {
         guard bitmap.canvas.height > 0, bitmap.canvas.width > 0 else { return nil }
         let centerY = (bitmap.rect.y + bitmap.rect.height / 2.0) / Double(bitmap.canvas.height)
         let vertical: MacSubtitlePlacement.Vertical
+        let marginRatio: CGFloat?
         if centerY < 0.33 {
             vertical = .top
+            marginRatio = max(0.03, CGFloat(bitmap.rect.y / Double(bitmap.canvas.height)))
         } else if centerY < 0.66 {
             vertical = .center
+            marginRatio = nil
         } else {
             vertical = .bottom
+            let bottomOffset = Double(bitmap.canvas.height) - (bitmap.rect.y + bitmap.rect.height)
+            marginRatio = max(0.04, CGFloat(bottomOffset / Double(bitmap.canvas.height)))
         }
+
+        let centerX = (bitmap.rect.x + bitmap.rect.width / 2.0) / Double(bitmap.canvas.width)
+        let horizontal: MacSubtitlePlacement.Horizontal
+        if centerX < 0.35 {
+            horizontal = .leading
+        } else if centerX > 0.65 {
+            horizontal = .trailing
+        } else {
+            horizontal = .center
+        }
+
         return MacSubtitlePlacement(
             vertical: vertical,
-            horizontal: .center,
+            horizontal: horizontal,
             verticalMargin: 36,
             leadingMargin: 24,
-            trailingMargin: 24
+            trailingMargin: 24,
+            verticalMarginRatio: marginRatio
         )
     }
 
