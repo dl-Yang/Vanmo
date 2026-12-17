@@ -180,6 +180,7 @@ final class MacAppState: ObservableObject {
     @Published var routeConnection: SavedConnection?
     @Published var routeContainerItem: MediaItem?
     @Published private(set) var isPlayerPlaying = false
+    @Published private(set) var isPlayerPictureInPictureActive = false
     /// 删除连接前发出，供收藏等本地 StateObject 在下一帧清理。
     @Published private(set) var mediaPurgeEvent: MacMediaPurgeEvent?
     /// 任意入口收藏变更后递增；Favorites 未挂载时也能在下次进入时强制 reload。
@@ -534,15 +535,21 @@ final class MacAppState: ObservableObject {
     func registerActivePlayer(_ viewModel: MacPlayerViewModel) {
         activePlayerViewModel = viewModel
         isPlayerPlaying = viewModel.isPlaying
+        isPlayerPictureInPictureActive = viewModel.isPictureInPictureActive
     }
 
     func syncPlayerPlayingState(_ isPlaying: Bool) {
         isPlayerPlaying = isPlaying
     }
 
+    func syncPlayerPictureInPictureState(_ isActive: Bool) {
+        isPlayerPictureInPictureActive = isActive
+    }
+
     func unregisterActivePlayer() {
         activePlayerViewModel = nil
         isPlayerPlaying = false
+        isPlayerPictureInPictureActive = false
     }
 
     func presentAddConnection() {

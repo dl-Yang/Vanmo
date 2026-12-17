@@ -46,7 +46,7 @@ The four required lists are complete in each file:
 | `NSPrivacyTracking` | `false` |
 | `NSPrivacyTrackingDomains` | empty |
 | `NSPrivacyCollectedDataTypes` | User ID, Device ID, Product Interaction, and Other User Content; linked to the iCloud user; App Functionality only |
-| `NSPrivacyAccessedAPITypes` | User Defaults `CA92.1`; File Timestamp `C617.1` and `3B52.1` |
+| `NSPrivacyAccessedAPITypes` | User Defaults `CA92.1`; File Timestamp `C617.1` and `3B52.1`; macOS app only: Disk Space `85F4.1` |
 
 Collected types map to current code, not speculative future collection:
 
@@ -62,8 +62,9 @@ Required Reason API reasons match current use:
 - `CA92.1`: `UserDefaults` / `@AppStorage` for preferences that belong only to this app
 - `C617.1`: `MediaScanner.scanLocalDirectory` reads file timestamps of the scanned directory, including paths inside the app container
 - `3B52.1`: `LocalFolderService` reads timestamps of user-granted folders from the document picker
+- `85F4.1` (`VanmoMac/Resources/PrivacyInfo.xcprivacy` only): `MacDownloadManagementView.storageStats` reads `.volumeTotalCapacityKey`, `.volumeAvailableCapacityForImportantUsageKey`, and `.volumeAvailableCapacityKey` to display the local download volume storage bar to the user
 
-Cache-size inventory uses `totalFileAllocatedSizeKey`, not volume-capacity APIs, so Disk Space is not declared. Do not add Disk Space, System Boot Time, or Active Keyboard categories unless first-party code starts calling those APIs. Do not add a tracking domain or flip `NSPrivacyTracking` without a separate privacy review and App Tracking Transparency work.
+Cache-size inventory uses `totalFileAllocatedSizeKey`, not volume-capacity APIs, so `VanmoCore` does not declare Disk Space. On iOS, `Vanmo/Features/Settings/Views/DownloadManagementView.swift` (`DeviceStorageStats.current()`) also reads volume-capacity keys, and its `85F4.1` manifest gap is tracked in [`exec-plans/tech-debt-tracker.md`](exec-plans/tech-debt-tracker.md). Do not add System Boot Time or Active Keyboard categories unless first-party code starts calling those APIs. Do not add a tracking domain or flip `NSPrivacyTracking` without a separate privacy review and App Tracking Transparency work.
 
 Third-party packages (Kingfisher, KSPlayer, Lottie, SMBClient, Citadel, YandexLoginSDK) must ship their own manifests. First-party files cannot cover those binaries.
 

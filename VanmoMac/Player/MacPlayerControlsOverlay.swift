@@ -367,6 +367,31 @@ struct MacPlayerControlsOverlay: View {
 
             volumeSliderGroup
 
+            if viewModel.isPictureInPictureSupported {
+                Button(action: viewModel.togglePictureInPicture) {
+                    Image(systemName: viewModel.isPictureInPictureActive ? "pip.exit" : "pip.enter")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(
+                            viewModel.isPictureInPictureActive
+                                ? MacDesignTokens.Cinema.amber
+                                : MacDesignTokens.Cinema.textIvory
+                        )
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canTogglePictureInPicture)
+                .opacity(viewModel.canTogglePictureInPicture ? 1 : 0.42)
+                .help(
+                    viewModel.canTogglePictureInPicture
+                        ? (viewModel.isPictureInPictureActive ? L10n.tr("退出画中画") : L10n.tr("进入画中画"))
+                        : L10n.tr("画中画暂不可用")
+                )
+                .accessibilityLabel(
+                    viewModel.isPictureInPictureActive ? L10n.tr("退出画中画") : L10n.tr("进入画中画")
+                )
+            }
+
             Button(action: viewModel.toggleFullScreen) {
                 Image("MacPlayerFullscreen")
                     .resizable()

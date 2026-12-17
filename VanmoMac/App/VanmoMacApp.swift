@@ -74,6 +74,12 @@ struct VanmoMacApp: App {
 
                 Divider()
 
+                Button(appState.isPlayerPictureInPictureActive ? L10n.tr("退出画中画") : L10n.tr("进入画中画")) {
+                    MacPlayerCommandRouter.post(.macPlayerTogglePictureInPicture)
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(!appState.isPlayerPresented)
+
                 Button(L10n.tr("切换全屏")) {
                     MacPlayerCommandRouter.post(.macPlayerToggleFullScreen)
                 }

@@ -13,9 +13,9 @@ struct MacSearchResultsView: View {
                 .offset(x: -70, y: -30)
 
             Group {
-                if searchViewModel.searchText.isEmpty {
+                if searchViewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     emptySearchState
-                } else if searchViewModel.isSearching {
+                } else if searchViewModel.isSearching && searchViewModel.sections.isEmpty {
                     loadingState
                 } else if searchViewModel.sections.isEmpty {
                     noResultsState
@@ -83,6 +83,19 @@ struct MacSearchResultsView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(theme.surfacePill, in: Capsule())
+
+                    if searchViewModel.isSearching {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text(L10n.tr("搜索中..."))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(theme.surfacePill, in: Capsule())
+                    }
                 }
 
                 ForEach(searchViewModel.sections) { section in

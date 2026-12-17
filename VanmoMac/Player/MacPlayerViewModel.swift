@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import AppKit
 import Combine
 import Foundation
@@ -21,6 +22,10 @@ final class MacPlayerViewModel: ObservableObject {
     @Published private(set) var subtitleTracks: [SubtitleTrackInfo] = []
     @Published private(set) var currentSubtitleContent: MacSubtitleContent?
     @Published private(set) var vplayerRenderRevision: UInt64 = 0
+    @Published private(set) var vplayerSurfaceSyncRevision: UInt64 = 0
+    @Published private(set) var avPlayerSurfaceRevision: UInt64 = 0
+    @Published private(set) var isPictureInPictureActive = false
+    @Published private(set) var isPictureInPicturePossible = false
     @Published private(set) var episodeGroups: [MacPlayerEpisodeSeason] = []
     @Published private(set) var currentEpisodeID: String?
     @Published var config = PlayerConfig()
@@ -37,6 +42,7 @@ final class MacPlayerViewModel: ObservableObject {
     @Published private(set) var activeEngineKind: MacPlayerEngineKind = .avFoundation
 
     let player: AVPlayer
+    let avPictureInPicture = MacAVPictureInPictureController()
 
     private var item: MediaItem
     private let initialStartPosition: TimeInterval
@@ -88,6 +94,17 @@ final class MacPlayerViewModel: ObservableObject {
     var usesVPlayer: Bool { activeEngineKind == .vplayer }
     var vplayerInstance: VPlayer? { usesVPlayer ? vplayerEngine?.player : nil }
 
+    var isPictureInPictureSupported: Bool {
+        if usesVPlayer {
+            return vplayerEngine?.isPictureInPictureSupported ?? AVPictureInPictureController.isPictureInPictureSupported()
+        }
+        return avPictureInPicture.isSupported
+    }
+
+    var canTogglePictureInPicture: Bool {
+        isPictureInPictureActive || isPictureInPicturePossible
+    }
+
     var canSelectEpisode: Bool {
         !episodeGroups.isEmpty
     }
@@ -111,6 +128,7 @@ final class MacPlayerViewModel: ObservableObject {
             }
         }
         setupPlaybackObservers()
+        setupAVPictureInPictureObservers()
     }
 
     func onAppear(modelContext: ModelContext, connectionsViewModel: MacConnectionsViewModel) async {
@@ -234,6 +252,22 @@ final class MacPlayerViewModel: ObservableObject {
 
     func toggleFullScreen() {
         NSApp.keyWindow?.toggleFullScreen(nil)
+    }
+
+    func togglePictureInPicture() {
+        if usesVPlayer {
+            _ = vplayerEngine?.togglePictureInPicture()
+        } else {
+            _ = avPictureInPicture.toggle()
+        }
+    }
+
+    func stopPictureInPicture() {
+        if usesVPlayer {
+            vplayerEngine?.stopPictureInPicture()
+        } else {
+            avPictureInPicture.stop()
+        }
     }
 
     func adjustVolume(by delta: Double) {
@@ -488,6 +522,7 @@ final class MacPlayerViewModel: ObservableObject {
         let generation = mediaGeneration
         resetPlaybackMetadata()
         stopActiveEngines()
+        playbackState = .loading
 
         await unregisterPrefetchIfNeeded()
         try throwIfInactive()
@@ -514,6 +549,9 @@ final class MacPlayerViewModel: ObservableObject {
 
     private func loadWithAVPlayer(originalURL: URL, generation: UInt64) async throws {
         activeEngineKind = .avFoundation
+        avPlayerSurfaceRevision &+= 1
+        isPictureInPictureActive = avPictureInPicture.isActive
+        isPictureInPicturePossible = avPictureInPicture.isPossible
 #if DEBUG
         avPerformanceLoadStartedAt = CFAbsoluteTimeGetCurrent()
         avPerformanceBufferingStartedAt = nil
@@ -620,6 +658,7 @@ final class MacPlayerViewModel: ObservableObject {
 
     private func loadWithVPlayer(originalURL: URL, generation: UInt64) async throws {
         activeEngineKind = .vplayer
+        avPictureInPicture.tearDown()
 
         let discSegments = try await resolveLocalBDMVSegmentsIfNeeded(for: originalURL)
         hasDiscSegments = !discSegments.isEmpty
@@ -693,13 +732,18 @@ final class MacPlayerViewModel: ObservableObject {
 
         do {
             if !discSegments.isEmpty {
-                try await engine.load(segments: discSegments, startPosition: startTime)
+                try await engine.load(
+                    segments: discSegments,
+                    startPosition: startTime,
+                    preserveLoadingStateUntilPlay: true
+                )
             } else {
                 try await engine.load(
                     url: loadURL,
                     headers: headers,
                     startPosition: startTime,
-                    isLiveStream: item.isLiveStream
+                    isLiveStream: item.isLiveStream,
+                    preserveLoadingStateUntilPlay: true
                 )
             }
         } catch {
@@ -817,8 +861,11 @@ final class MacPlayerViewModel: ObservableObject {
         itemCancellables.removeAll()
         vpCancellables.removeAll()
         scrubPreviewLane.close()
+        avPictureInPicture.tearDown()
         vplayerEngine?.stop()
         vplayerEngine = nil
+        isPictureInPictureActive = false
+        isPictureInPicturePossible = false
     }
 
     private func toggleVPlayerPlayPause() {
@@ -921,7 +968,49 @@ final class MacPlayerViewModel: ObservableObject {
 
         engine.renderRevisionPublisher
             .receive(on: RunLoop.main)
-            .assign(to: &$vplayerRenderRevision)
+            .sink { [weak self] revision in
+                self?.vplayerRenderRevision = revision
+            }
+            .store(in: &vpCancellables)
+
+        engine.surfaceSyncPublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] revision in
+                self?.vplayerSurfaceSyncRevision = revision
+            }
+            .store(in: &vpCancellables)
+
+        engine.pictureInPictureActivePublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isActive in
+                self?.isPictureInPictureActive = isActive
+            }
+            .store(in: &vpCancellables)
+
+        engine.pictureInPicturePossiblePublisher
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isPossible in
+                self?.isPictureInPicturePossible = isPossible
+            }
+            .store(in: &vpCancellables)
+    }
+
+    private func setupAVPictureInPictureObservers() {
+        avPictureInPicture.$isActive
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isActive in
+                guard let self, !self.usesVPlayer else { return }
+                self.isPictureInPictureActive = isActive
+            }
+            .store(in: &cancellables)
+
+        avPictureInPicture.$isPossible
+            .receive(on: RunLoop.main)
+            .sink { [weak self] isPossible in
+                guard let self, !self.usesVPlayer else { return }
+                self.isPictureInPicturePossible = isPossible
+            }
+            .store(in: &cancellables)
     }
 
     private func notePrefetchPlayheadIfNeeded(time: TimeInterval, force: Bool = false) {
@@ -1049,28 +1138,29 @@ final class MacPlayerViewModel: ObservableObject {
         player.publisher(for: \.timeControlStatus)
             .receive(on: RunLoop.main)
             .sink { [weak self] status in
+                guard let self, !self.usesVPlayer, self.hasPreparedPlayback else { return }
                 switch status {
                 case .playing:
-                    self?.isPlaying = true
-                    if self?.playbackState != .ended {
-                        self?.playbackState = .playing
+                    self.isPlaying = true
+                    if self.playbackState != .ended {
+                        self.playbackState = .playing
                     }
 #if DEBUG
-                    if let self, let startedAt = self.avPerformanceBufferingStartedAt {
+                    if let startedAt = self.avPerformanceBufferingStartedAt {
                         let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
                         self.avPerformanceBufferingStartedAt = nil
                         VanmoLogger.player.info("[Debug][PlaybackPerf] event=bufferingEnd platform=macos engine=av elapsedMs=\(elapsedMs, privacy: .public)")
                     }
 #endif
                 case .paused:
-                    self?.isPlaying = false
-                    if self?.playbackState != .ended {
-                        self?.playbackState = .paused
+                    self.isPlaying = false
+                    if self.playbackState != .ended {
+                        self.playbackState = .paused
                     }
                 case .waitingToPlayAtSpecifiedRate:
-                    self?.playbackState = .buffering
+                    self.playbackState = .buffering
 #if DEBUG
-                    guard let self, self.avPerformanceBufferingStartedAt == nil else { break }
+                    guard self.avPerformanceBufferingStartedAt == nil else { break }
                     self.avPerformanceBufferingStartedAt = CFAbsoluteTimeGetCurrent()
                     self.avPerformanceBufferingCount += 1
                     let bufferingCount = self.avPerformanceBufferingCount
@@ -2090,7 +2180,7 @@ struct MacPlayerEpisode: Identifiable, Equatable {
     }
 }
 
-private extension VideoScaleMode {
+extension VideoScaleMode {
     var avPlayerViewVideoGravity: AVLayerVideoGravity {
         switch self {
         case .fit:

@@ -150,9 +150,15 @@ final class MacMediaDetailStore: ObservableObject {
     }
 
     var nextEpisodeToPlay: EpisodeInfo? {
-        seasonEpisodes
+        let sorted = seasonEpisodes
             .sorted { ($0.seasonNumber, $0.episodeNumber) < ($1.seasonNumber, $1.episodeNumber) }
-            .first
+        if let inProgress = sorted.first(where: { !$0.isWatched && $0.lastPlaybackPosition > 0 }) {
+            return inProgress
+        }
+        if let firstUnwatched = sorted.first(where: { !$0.isWatched }) {
+            return firstUnwatched
+        }
+        return sorted.first
     }
 
     // MARK: - Loading
@@ -183,8 +189,8 @@ final class MacMediaDetailStore: ObservableObject {
 #endif
 
     func load(item: MediaItem, modelContext: ModelContext, autoDownloadMetadata: Bool) async {
-        // Home 预览项是临时对象，isFavorite 常不准；打开详情时从 SwiftData 对齐。
-        syncFavoriteState(for: item, in: modelContext)
+        // 先对齐本地 SwiftData 中的收藏与观看进度，避免游离预览对象触发服务端同步时绕过 60 秒本地保护。
+        syncLocalPlaybackStates(for: item, in: modelContext)
 
         let key = detailKey(for: item)
         guard loadedKey != key else { return }
@@ -204,13 +210,20 @@ final class MacMediaDetailStore: ObservableObject {
         resetEpisodePagingState()
         content = baseContent(for: item)
 
-        await performAggregate(
+        async let aggregateTask: Void = performAggregate(
             item: item,
             modelContext: modelContext,
             autoDownloadMetadata: autoDownloadMetadata,
             force: false,
             generation: generation
         )
+        async let serverSyncTask: Void = syncServerPlaybackStateIfNeeded(
+            for: item,
+            in: modelContext,
+            expectedKey: key,
+            expectedGeneration: generation
+        )
+        _ = await (aggregateTask, serverSyncTask)
     }
 
     func refreshMetadata(for item: MediaItem, modelContext: ModelContext, force: Bool) async {
@@ -240,6 +253,124 @@ final class MacMediaDetailStore: ObservableObject {
     func loadMoreEpisodes(item: MediaItem, modelContext: ModelContext) async {
         guard hasMoreEpisodes, !isLoadingMoreEpisodes, !isLoadingEpisodes else { return }
         await loadSeasonEpisodes(item: item, modelContext: modelContext, reset: false)
+    }
+
+    /// 退出播放器或刚打开详情时，用 SwiftData 中的已看和进度记录更新主条目与剧集状态。
+    func syncLocalPlaybackStates(for item: MediaItem, in modelContext: ModelContext) {
+        PlaybackProgressPersistence.syncState(for: item, in: modelContext)
+        isFavorite = item.isFavorite
+
+        guard item.mediaType == .tvShow, !seasonEpisodes.isEmpty else { return }
+        let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
+        guard !localEpisodes.isEmpty else { return }
+        seasonEpisodes = mergeLocalProgress(into: seasonEpisodes, localItems: localEpisodes)
+    }
+
+    /// 打开详情页时静默对齐媒体服务器最新观看进度，解决首页缓存或扫描列表的过期进度。
+    private func syncServerPlaybackStateIfNeeded(
+        for item: MediaItem,
+        in modelContext: ModelContext,
+        expectedKey: String,
+        expectedGeneration: Int
+    ) async {
+        guard item.mediaType == .movie || item.mediaType == .tvEpisode,
+              let serverId = item.serverId, !serverId.isEmpty,
+              let connection = try? mediaServerConnectionSnapshot(for: item, in: modelContext),
+              connection.type == .emby || connection.type == .jellyfin else {
+            return
+        }
+        // 若刚刚在本地退出播放器（60 秒内），优先保留本地实时写回的进度。
+        if let localPlayedAt = item.lastPlayedAt, Date().timeIntervalSince(localPlayedAt) < 60 {
+            return
+        }
+        guard let detail = try? await EmbyItemDetailFetcher.fetchDetail(itemId: serverId, connection: connection) else {
+            return
+        }
+        guard !Task.isCancelled,
+              expectedGeneration == loadGeneration,
+              loadedKey == expectedKey,
+              !item.isDeleted else { return }
+        if detail.lastPlaybackPosition > 0 || detail.lastPlayedAt != nil || detail.isWatchedOnServer {
+            let serverDate = detail.lastPlayedAt ?? .distantPast
+            let localDate = item.lastPlayedAt ?? .distantPast
+            let shouldAdoptPosition = item.lastPlaybackPosition <= 0 || serverDate >= localDate
+            let shouldAdoptWatched = detail.isWatchedOnServer && !item.isWatched && (item.lastPlayedAt == nil || serverDate >= localDate)
+            if shouldAdoptPosition || shouldAdoptWatched {
+                if shouldAdoptPosition {
+                    item.lastPlaybackPosition = detail.lastPlaybackPosition
+                    if let date = detail.lastPlayedAt {
+                        item.lastPlayedAt = date
+                    }
+                    if item.duration <= 0, detail.duration > 0 {
+                        item.duration = detail.duration
+                    }
+                }
+                if shouldAdoptWatched || serverDate >= localDate {
+                    item.isWatched = detail.isWatchedOnServer
+                }
+                if let stored = PlaybackProgressPersistence.findStoredItem(for: item, in: modelContext), stored !== item {
+                    if shouldAdoptPosition {
+                        stored.lastPlaybackPosition = item.lastPlaybackPosition
+                        if let date = item.lastPlayedAt {
+                            stored.lastPlayedAt = date
+                        }
+                        if stored.duration <= 0, item.duration > 0 {
+                            stored.duration = item.duration
+                        }
+                    }
+                    stored.isWatched = item.isWatched
+                    try? modelContext.save()
+                } else if item.modelContext != nil {
+                    try? modelContext.save()
+                }
+            }
+        }
+    }
+
+    func applySeriesWatchedState(_ isWatched: Bool, for item: MediaItem, in modelContext: ModelContext) {
+        let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
+        let episodeIDs = Set(seasonEpisodes.map(\.id))
+        let now = Date()
+        for local in localEpisodes {
+            let matchesLoaded = local.serverId.map { episodeIDs.contains($0) } ?? false
+            let matchesSeries = (item.serverId != nil && local.seriesId == item.serverId) || matchesLoaded
+            guard matchesSeries else { continue }
+            local.isWatched = isWatched
+            if isWatched {
+                if local.duration > 0 { local.lastPlaybackPosition = local.duration }
+                local.lastPlayedAt = now
+            } else {
+                local.lastPlaybackPosition = 0
+            }
+        }
+        try? modelContext.save()
+
+        guard !seasonEpisodes.isEmpty else { return }
+        seasonEpisodes = seasonEpisodes.map { episode in
+            EpisodeInfo(
+                id: episode.id,
+                title: episode.title,
+                seasonNumber: episode.seasonNumber,
+                episodeNumber: episode.episodeNumber,
+                duration: episode.duration,
+                overview: episode.overview,
+                streamURL: episode.streamURL,
+                backdropURL: episode.backdropURL,
+                fileSize: episode.fileSize,
+                originalFileName: episode.originalFileName,
+                container: episode.container,
+                remotePath: episode.remotePath,
+                videoWidth: episode.videoWidth,
+                videoHeight: episode.videoHeight,
+                videoCodec: episode.videoCodec,
+                videoBitDepth: episode.videoBitDepth,
+                bitRate: episode.bitRate,
+                dynamicRange: episode.dynamicRange,
+                audioTracks: episode.audioTracks,
+                lastPlaybackPosition: isWatched ? (episode.duration > 0 ? episode.duration : episode.lastPlaybackPosition) : 0,
+                isWatched: isWatched
+            )
+        }
     }
 
     /// 缓存、详情、季和合集按完成顺序发布，避免最慢请求阻塞其它组件。
@@ -414,7 +545,9 @@ final class MacMediaDetailStore: ObservableObject {
 
             guard generation == episodeLoadGeneration, !item.isDeleted else { return }
 
-            let merged = mergeEpisodeBackdrops(page.items, for: item)
+            let mergedBackdrops = mergeEpisodeBackdrops(page.items, for: item)
+            let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
+            let merged = mergeLocalProgress(into: mergedBackdrops, localItems: localEpisodes)
             if reset {
                 seasonEpisodes = merged
             } else {
@@ -436,7 +569,8 @@ final class MacMediaDetailStore: ObservableObject {
             guard generation == episodeLoadGeneration else { return }
 
             if reset, let fallback = cachedEpisodes(for: season, item: item), !fallback.isEmpty {
-                seasonEpisodes = fallback
+                let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
+                seasonEpisodes = mergeLocalProgress(into: fallback, localItems: localEpisodes)
                 episodeStartIndex = fallback.count
                 episodeTotalCount = fallback.count
                 hasMoreEpisodes = false
@@ -446,6 +580,69 @@ final class MacMediaDetailStore: ObservableObject {
                 hasMoreEpisodes = false
             }
             // loadMore 失败保留 hasMore，便于再次滚动重试
+        }
+    }
+
+    private func fetchLocalEpisodes(for item: MediaItem, in modelContext: ModelContext) -> [MediaItem] {
+        let sourceConnectionId = item.sourceConnectionId
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { mediaItem in
+                mediaItem.sourceConnectionId == sourceConnectionId
+            }
+        )
+        return ((try? modelContext.fetch(descriptor)) ?? []).filter { $0.mediaType == .tvEpisode }
+    }
+
+    private func mergeLocalProgress(into episodes: [EpisodeInfo], localItems: [MediaItem]) -> [EpisodeInfo] {
+        guard !localItems.isEmpty else { return episodes }
+        var byServerId: [String: MediaItem] = [:]
+        var byURL: [String: MediaItem] = [:]
+        for local in localItems {
+            if let serverId = local.serverId {
+                byServerId[serverId] = local
+            }
+            byURL[local.fileURL.standardizedFileURL.absoluteString] = local
+        }
+
+        return episodes.map { episode in
+            let local = byServerId[episode.id] ?? byURL[episode.streamURL.standardizedFileURL.absoluteString]
+            guard let local else { return episode }
+
+            let mergedWatched: Bool
+            let mergedPosition: TimeInterval
+            if local.lastPlayedAt != nil {
+                mergedWatched = local.isWatched
+                mergedPosition = local.lastPlaybackPosition
+            } else {
+                mergedWatched = episode.isWatched || local.isWatched
+                mergedPosition = max(episode.lastPlaybackPosition, local.lastPlaybackPosition)
+            }
+            guard mergedWatched != episode.isWatched || mergedPosition != episode.lastPlaybackPosition else {
+                return episode
+            }
+            return EpisodeInfo(
+                id: episode.id,
+                title: episode.title,
+                seasonNumber: episode.seasonNumber,
+                episodeNumber: episode.episodeNumber,
+                duration: episode.duration,
+                overview: episode.overview,
+                streamURL: episode.streamURL,
+                backdropURL: episode.backdropURL,
+                fileSize: episode.fileSize,
+                originalFileName: episode.originalFileName,
+                container: episode.container,
+                remotePath: episode.remotePath,
+                videoWidth: episode.videoWidth,
+                videoHeight: episode.videoHeight,
+                videoCodec: episode.videoCodec,
+                videoBitDepth: episode.videoBitDepth,
+                bitRate: episode.bitRate,
+                dynamicRange: episode.dynamicRange,
+                audioTracks: episode.audioTracks,
+                lastPlaybackPosition: mergedPosition,
+                isWatched: mergedWatched
+            )
         }
     }
 
@@ -561,7 +758,16 @@ final class MacMediaDetailStore: ObservableObject {
                 fileSize: episode.fileSize,
                 originalFileName: episode.originalFileName,
                 container: episode.container,
-                remotePath: episode.remotePath
+                remotePath: episode.remotePath,
+                videoWidth: episode.videoWidth,
+                videoHeight: episode.videoHeight,
+                videoCodec: episode.videoCodec,
+                videoBitDepth: episode.videoBitDepth,
+                bitRate: episode.bitRate,
+                dynamicRange: episode.dynamicRange,
+                audioTracks: episode.audioTracks,
+                lastPlaybackPosition: episode.lastPlaybackPosition,
+                isWatched: episode.isWatched
             )
         }
     }
@@ -673,6 +879,20 @@ final class MacMediaDetailStore: ObservableObject {
             item.lastPlaybackPosition = 0
         }
 
+        let targetItem: MediaItem
+        if let stored = PlaybackProgressPersistence.findStoredItem(for: item, in: modelContext), stored !== item {
+            stored.isWatched = item.isWatched
+            stored.lastPlaybackPosition = item.lastPlaybackPosition
+            stored.lastPlayedAt = item.lastPlayedAt
+            targetItem = stored
+        } else {
+            targetItem = item
+        }
+
+        if item.mediaType == .tvShow {
+            applySeriesWatchedState(item.isWatched, for: item, in: modelContext)
+        }
+
         if item.serverId != nil {
             do {
                 try await EmbyPlayedUpdater.setPlayed(
@@ -687,8 +907,8 @@ final class MacMediaDetailStore: ObservableObject {
             }
         }
 
-        if item.isProgressCloudSynced {
-            CloudSyncCoordinator.shared.markMediaProgressChanged(item, in: modelContext)
+        if targetItem.isProgressCloudSynced {
+            CloudSyncCoordinator.shared.markMediaProgressChanged(targetItem, in: modelContext)
             try? modelContext.save()
             CloudSyncCoordinator.shared.requestSync(reason: "watched", context: modelContext)
         } else {
@@ -716,10 +936,13 @@ final class MacMediaDetailStore: ObservableObject {
         episodeItem.episodeNumber = episode.episodeNumber
         episodeItem.episodeTitle = episode.title
         episodeItem.posterURL = show.posterURL
+        episodeItem.seriesPosterURL = show.posterURL
         episodeItem.backdropURL = episode.backdropURL ?? show.backdropURL
         episodeItem.serverId = episode.id
         episodeItem.seriesId = show.serverId ?? show.seriesId
         episodeItem.sourceConnectionId = show.sourceConnectionId
+        episodeItem.lastPlaybackPosition = episode.lastPlaybackPosition
+        episodeItem.isWatched = episode.isWatched
         return episodeItem
     }
 

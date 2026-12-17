@@ -21,6 +21,9 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private let bufferProgressSubject = CurrentValueSubject<Double, Never>(0)
     private let subtitleContentSubject = CurrentValueSubject<MacSubtitleContent?, Never>(nil)
     private let renderRevisionSubject = CurrentValueSubject<UInt64, Never>(0)
+    private let surfaceSyncSubject = CurrentValueSubject<UInt64, Never>(0)
+    private let pictureInPictureActiveSubject = CurrentValueSubject<Bool, Never>(false)
+    private let pictureInPicturePossibleSubject = CurrentValueSubject<Bool, Never>(false)
 
     var statePublisher: AnyPublisher<VanmoCore.PlaybackState, Never> { stateSubject.eraseToAnyPublisher() }
     var currentTimePublisher: AnyPublisher<CMTime, Never> { currentTimeSubject.eraseToAnyPublisher() }
@@ -28,6 +31,21 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     var bufferProgressPublisher: AnyPublisher<Double, Never> { bufferProgressSubject.eraseToAnyPublisher() }
     var subtitleContentPublisher: AnyPublisher<MacSubtitleContent?, Never> { subtitleContentSubject.eraseToAnyPublisher() }
     var renderRevisionPublisher: AnyPublisher<UInt64, Never> { renderRevisionSubject.eraseToAnyPublisher() }
+    var surfaceSyncPublisher: AnyPublisher<UInt64, Never> { surfaceSyncSubject.eraseToAnyPublisher() }
+    var pictureInPictureActivePublisher: AnyPublisher<Bool, Never> {
+        pictureInPictureActiveSubject.eraseToAnyPublisher()
+    }
+    var pictureInPicturePossiblePublisher: AnyPublisher<Bool, Never> {
+        pictureInPicturePossibleSubject.eraseToAnyPublisher()
+    }
+
+    var isPictureInPictureSupported: Bool {
+        player.pictureInPicture?.isSupported == true
+    }
+
+    var isPictureInPicturePossible: Bool {
+        player.pictureInPicture?.isPossible == true
+    }
 
     var state: VanmoCore.PlaybackState { stateSubject.value }
     var duration: CMTime { durationSubject.value }
@@ -54,6 +72,15 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private var volumeValue: Float = 0.7
 
     private var eventTask: Task<Void, Never>?
+    private var pipTask: Task<Void, Never>?
+    private var pipPanelLayoutTask: Task<Void, Never>?
+    private var pipPanelResizeObserver: MacPiPNotificationToken?
+    private weak var observedPiPPanel: NSWindow?
+    private weak var transformedPiPContentLayer: CALayer?
+    private var originalPiPContentLayerAnchorPoint: CGPoint?
+    private var originalPiPContentLayerMasksToBounds: Bool?
+    private var isPerformingLoad = false
+    private var pipPossibleCancellable: AnyCancellable?
     private var stopTask: Task<Void, Never>?
     private var loadGeneration: UInt64 = 0
     private var configuredStartPosition: Double?
@@ -86,17 +113,24 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     deinit {
         eventTask?.cancel()
+        pipTask?.cancel()
+        pipPanelLayoutTask?.cancel()
+        pipPossibleCancellable?.cancel()
     }
 
     func load(
         url: URL,
         headers: [String: String] = [:],
         startPosition: CMTime? = nil,
-        isLiveStream: Bool = false
+        isLiveStream: Bool = false,
+        preserveLoadingStateUntilPlay: Bool = false
     ) async throws {
         let playbackURL = url.isFileURL ? URL(fileURLWithPath: url.path, isDirectory: false) : url
         VanmoLogger.player.info("[MacVPlayerEngine] load() url=\(playbackURL.safePlaybackLogDescription, privacy: .public)")
-        try await performLoad(startPosition: startPosition) { instance in
+        try await performLoad(
+            startPosition: startPosition,
+            preserveLoadingStateUntilPlay: preserveLoadingStateUntilPlay
+        ) { instance in
             if playbackURL.isFileURL && !PrefetchConfig.isPlaylist(playbackURL) {
                 return try await instance.open(url: playbackURL)
             }
@@ -109,20 +143,36 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    func load(segments: [MacVPlayerSegmentInput], startPosition: CMTime? = nil) async throws {
+    func load(
+        segments: [MacVPlayerSegmentInput],
+        startPosition: CMTime? = nil,
+        preserveLoadingStateUntilPlay: Bool = false
+    ) async throws {
         VanmoLogger.player.info("[MacVPlayerEngine] load(segments:) count=\(segments.count, privacy: .public)")
         let mapped = segments.map { MediaSegment(url: $0.url, duration: $0.duration) }
-        try await performLoad(startPosition: startPosition) { instance in
+        try await performLoad(
+            startPosition: startPosition,
+            preserveLoadingStateUntilPlay: preserveLoadingStateUntilPlay
+        ) { instance in
             try await instance.open(segments: mapped)
         }
     }
 
+    /// 当 `preserveLoadingStateUntilPlay == true` 时，加载结束不发过渡性的 `.paused`，
+    /// 由调用方紧接着调用 `play()` 直接从 `.loading` 切至 `.playing`。
     private func performLoad(
         startPosition: CMTime?,
+        preserveLoadingStateUntilPlay: Bool,
         openAction: (VPlayer) async throws -> MediaInfo
     ) async throws {
         loadGeneration &+= 1
         let generation = loadGeneration
+        isPerformingLoad = true
+        defer {
+            if loadGeneration == generation {
+                isPerformingLoad = false
+            }
+        }
 
 #if DEBUG
         resetPerformanceDiagnostics()
@@ -185,7 +235,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
                 }
             }
 
-            if case .loading = state {
+            if !preserveLoadingStateUntilPlay, case .loading = state {
                 stateSubject.send(.paused)
             }
             refreshSubtitles(at: targetPlayer.currentTime)
@@ -263,6 +313,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     func stop() {
         loadGeneration &+= 1
+        isPerformingLoad = false
         expectedInitialPosition = nil
         initialResumeGuardDeadline = 0
         availableChapters = []
@@ -277,10 +328,66 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         subtitleContentSubject.send(nil)
 
         let instance = player
+        if let coordinator = instance.pictureInPicture {
+            coordinator.canStartAutomaticallyFromInline = false
+            if coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true {
+                coordinator.stop()
+            }
+        }
+        resetPictureInPictureState()
+        pictureInPicturePossibleSubject.send(false)
         let previousStop = stopTask
         stopTask = Task { @MainActor in
             await previousStop?.value
             await instance.stop()
+        }
+    }
+
+    @discardableResult
+    func togglePictureInPicture() -> Bool {
+        guard let coordinator = player.pictureInPicture, coordinator.isSupported else {
+            return false
+        }
+        if coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true {
+#if DEBUG
+            VanmoLogger.player.info("[Debug][PiP] platform=macos action=stop engine=vplayer")
+#endif
+            coordinator.stop()
+            return true
+        }
+        guard coordinator.isPossible else {
+            return false
+        }
+#if DEBUG
+        VanmoLogger.player.info("[Debug][PiP] platform=macos action=start engine=vplayer")
+#endif
+        coordinator.start()
+        return true
+    }
+
+    func stopPictureInPicture() {
+        guard let coordinator = player.pictureInPicture else {
+            resetPictureInPictureState()
+            return
+        }
+        let isControllerActive = coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true
+        if isControllerActive {
+            coordinator.stop()
+        } else if pictureInPictureActiveSubject.value {
+            // 可能处于 willStart 过渡期或系统漏发 didStop：先请求停止，短窗口后若仍未活跃则兜底复位。
+            coordinator.stop()
+            let targetPlayer = player
+            Task { @MainActor [weak self, weak targetPlayer] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard let self, let targetPlayer, self.player === targetPlayer else { return }
+                let stillActive = targetPlayer.pictureInPicture?.isActive == true
+                    || targetPlayer.pictureInPicture?.controller?.isPictureInPictureActive == true
+                if !stillActive {
+                    self.resetPictureInPictureState()
+                }
+            }
+        } else {
+            resetPictureInPictureState()
         }
     }
 
@@ -292,6 +399,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     func setScaleMode(_ mode: VideoScaleMode) {
         scaleMode = mode
         player.setVideoConfiguration(Self.makeVideoOutputConfig(scaleMode: mode))
+        surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
     }
 
     func selectAudioTrack(index: Int) async {
@@ -389,6 +497,19 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         let desired = Self.currentSignature()
         if desired != configSignature || startPosition != configuredStartPosition {
             eventTask?.cancel()
+            pipTask?.cancel()
+            pipTask = nil
+            teardownPictureInPicturePanelObservation()
+            pipPossibleCancellable?.cancel()
+            pipPossibleCancellable = nil
+            if let coordinator = player.pictureInPicture {
+                coordinator.canStartAutomaticallyFromInline = false
+                if coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true {
+                    coordinator.stop()
+                }
+            }
+            resetPictureInPictureState()
+            pictureInPicturePossibleSubject.send(false)
             await player.shutdown()
             configSignature = desired
             configuredStartPosition = startPosition
@@ -405,6 +526,25 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             renderRevisionSubject.send(renderRevisionSubject.value &+ 1)
         } else {
             await player.stop()
+            if let coordinator = player.pictureInPicture {
+                coordinator.canStartAutomaticallyFromInline = true
+                let isActive = coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true
+                pictureInPictureActiveSubject.send(isActive)
+                pictureInPicturePossibleSubject.send(coordinator.isPossible)
+                if isActive {
+                    if observedPiPPanel == nil {
+                        schedulePictureInPicturePanelLayoutFix()
+                    }
+                } else {
+                    resetPictureInPictureState()
+                }
+                if pipTask == nil {
+                    bindPictureInPicture(on: player)
+                }
+            } else {
+                resetPictureInPictureState()
+                pictureInPicturePossibleSubject.send(false)
+            }
         }
     }
 
@@ -417,18 +557,442 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
                 self.handlePlaybackEvent(event)
             }
         }
+        bindPictureInPicture(on: instance)
+    }
+
+    private func bindPictureInPicture(on instance: VPlayer) {
+        pipTask?.cancel()
+        pipTask = nil
+        teardownPictureInPicturePanelObservation()
+        pipPossibleCancellable?.cancel()
+        pipPossibleCancellable = nil
+
+        if let coordinator = instance.pictureInPicture {
+            let isActive = coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true
+            pictureInPictureActiveSubject.send(isActive)
+            pictureInPicturePossibleSubject.send(coordinator.isPossible)
+            if isActive {
+                schedulePictureInPicturePanelLayoutFix()
+            } else {
+                restorePiPContentLayerTransform()
+            }
+            pipPossibleCancellable = coordinator.controller?
+                .publisher(for: \.isPictureInPicturePossible, options: [.initial, .new])
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak instance] possible in
+                    guard let self, self.player === instance else { return }
+                    if self.pictureInPicturePossibleSubject.value != possible {
+                        self.pictureInPicturePossibleSubject.send(possible)
+                    }
+                }
+            pipTask = Task { @MainActor [weak self, weak instance] in
+                guard let instance else { return }
+                for await pipEvent in coordinator.events {
+                    guard let self, self.player === instance else { return }
+                    switch pipEvent {
+                    case .willStart:
+                        self.pictureInPictureActiveSubject.send(true)
+                        self.pictureInPicturePossibleSubject.send(coordinator.isPossible)
+                        self.schedulePictureInPicturePanelLayoutFix()
+                    case .didStart:
+                        self.pictureInPictureActiveSubject.send(true)
+                        self.pictureInPicturePossibleSubject.send(coordinator.isPossible)
+                        self.schedulePictureInPicturePanelLayoutFix()
+                    case .renderSizeChanged:
+                        guard self.pictureInPictureActiveSubject.value || coordinator.isActive else { continue }
+                        _ = self.applyPictureInPicturePanelLayoutFix()
+                    case .willStop:
+                        // 退出过渡动画期间保持 resize 监听与黑色背景，让画面跟随小窗平滑放大回主窗尺寸，
+                        // 避免冻结在左下角露出大片空白过渡区域；到 didStop 时再统一拆卸并复位。
+                        self.pipPanelLayoutTask?.cancel()
+                        self.pipPanelLayoutTask = nil
+                        _ = self.applyPictureInPicturePanelLayoutFix()
+                    case .didStop:
+                        self.resetPictureInPictureState()
+                        self.pictureInPicturePossibleSubject.send(coordinator.isPossible)
+                    case .failed(let reason):
+                        if !coordinator.isActive {
+                            self.resetPictureInPictureState()
+                        } else {
+                            self.pictureInPictureActiveSubject.send(true)
+                        }
+                        self.pictureInPicturePossibleSubject.send(coordinator.isPossible)
+                        VanmoLogger.player.error("[MacVPlayerEngine] PiP failed: \(reason, privacy: .public)")
+                    default:
+                        break
+                    }
+                }
+            }
+        } else {
+            resetPictureInPictureState()
+            pictureInPicturePossibleSubject.send(false)
+        }
+    }
+
+    private enum PiPPanelFixResult {
+        case notFound
+        case matchedHidden
+        case matchedVisible
+    }
+
+    /// macOS AVKit 在 `AVSampleBufferDisplayLayer` 画中画下存在三层问题：
+    /// 1. 日间模式下 `PIPPanel` 继承 `NSAppearanceNameAqua`，其 `NSNextStepFrame` 底层背景为纯白 `(1,1,1,1)`，
+    ///    会从小窗边缘泄出白边，并在退出放大动画期间暴露大片白色背景；
+    /// 2. `AVPictureInPictureSampleBufferDisplayLayerView` 以 `translatesAutoresizingMaskIntoConstraints = false`
+    ///    且无 Auto Layout 约束的方式插入 `PIPPanel`，导致视图停留在主窗尺寸；
+    /// 3. `CALayerHost` 内的 `AVSampleBufferDisplayLayerContentLayer` 保持主窗 `bounds` 与 `sublayerTransform`，
+    ///    若直接修改宿主 `pictureInPictureLayer.frame` 会触发 AVKit 把小窗强行复位回默认尺寸并闪烁。
+    /// 因此保持 `pictureInPictureLayer.frame` 不变，统一强制 `PIPPanel` 整条图层链为深色纯黑背景，
+    /// 补齐小窗子视图伸缩并对 `AVSampleBufferDisplayLayerContentLayer` 施加等比缩放变换，退出完成时再恢复原值。
+    private func schedulePictureInPicturePanelLayoutFix() {
+        pipPanelLayoutTask?.cancel()
+        _ = applyPictureInPicturePanelLayoutFix()
+        pipPanelLayoutTask = Task { @MainActor [weak self] in
+            // 面板与子视图在 willStart/didStart 之间异步挂载，短窗口内轮询并在命中可见面板后再复检一次。
+            var matchedVisibleOnce = false
+            for _ in 0..<12 {
+                guard !Task.isCancelled, let self, self.pictureInPictureActiveSubject.value else { return }
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, self.pictureInPictureActiveSubject.value else { return }
+                if self.applyPictureInPicturePanelLayoutFix() == .matchedVisible {
+                    if matchedVisibleOnce {
+                        return
+                    }
+                    matchedVisibleOnce = true
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func applyPictureInPicturePanelLayoutFix() -> PiPPanelFixResult {
+        guard let match = Self.findSampleBufferPiPPanelHierarchy() else {
+            return .notFound
+        }
+        let panel = match.panel
+        let containerView = match.displayLayerView.superview ?? match.contentView
+        let targetBounds = containerView.bounds
+        guard targetBounds.width > 1, targetBounds.height > 1 else {
+            return .notFound
+        }
+
+        Self.applyDarkBackground(
+            to: panel,
+            contentView: match.contentView,
+            displayLayerView: match.displayLayerView
+        )
+
+        // 仅在系统未给 AVPictureInPictureSampleBufferDisplayLayerView 安装有效 Auto Layout 约束时
+        // 才切换为 autoresizingMask，避免与 macOS 14/15 或未来系统版本自带的约束冲突。
+        let hasActiveConstraints = Self.hasActiveConstraints(on: match.displayLayerView, in: containerView)
+        let frameMatches = abs(match.displayLayerView.frame.origin.x - targetBounds.origin.x) <= 0.5
+            && abs(match.displayLayerView.frame.origin.y - targetBounds.origin.y) <= 0.5
+            && abs(match.displayLayerView.frame.width - targetBounds.width) <= 0.5
+            && abs(match.displayLayerView.frame.height - targetBounds.height) <= 0.5
+        let needsFix = !hasActiveConstraints && (
+            !match.displayLayerView.translatesAutoresizingMaskIntoConstraints
+                || match.displayLayerView.autoresizingMask != [.width, .height]
+                || !frameMatches
+        )
+
+        if needsFix {
+            match.displayLayerView.translatesAutoresizingMaskIntoConstraints = true
+            match.displayLayerView.autoresizingMask = [.width, .height]
+            match.displayLayerView.frame = targetBounds
+            match.displayLayerView.layoutSubtreeIfNeeded()
+            panel.layoutIfNeeded()
+#if DEBUG
+            let width = Int(targetBounds.width.rounded())
+            let height = Int(targetBounds.height.rounded())
+            VanmoLogger.player.info("[Debug][PiP] platform=macos action=fixPanelLayout size=\(width, privacy: .public)x\(height, privacy: .public)")
+#endif
+        } else {
+            // 拖拽缩放时 autoresizingMask 已同步 displayLayerView.frame，但子层 CALayerHost 可能尚未 layout；
+            // 先确保视图与 CALayer 子树均完成布局，再按最新 hostBounds 计算内容层缩放变换。
+            match.displayLayerView.layoutSubtreeIfNeeded()
+        }
+
+        var didApplyContentTransform = false
+        if let rootLayer = match.displayLayerView.layer ?? match.contentView.layer {
+            rootLayer.layoutIfNeeded()
+            if let contentLayer = Self.findSublayer(
+                in: rootLayer,
+                matchingClassNameContaining: "AVSampleBufferDisplayLayerContentLayer"
+            ) {
+                didApplyContentTransform = applyTransform(to: contentLayer, fallbackBounds: targetBounds)
+            }
+        }
+
+        observePiPPanelResizeIfNeeded(panel)
+        return (match.isVisible && didApplyContentTransform) ? .matchedVisible : .matchedHidden
+    }
+
+    private static func applyDarkBackground(
+        to panel: NSWindow,
+        contentView: NSView,
+        displayLayerView: NSView
+    ) {
+        if panel.appearance?.name != .darkAqua {
+            panel.appearance = NSAppearance(named: .darkAqua)
+        }
+        if panel.backgroundColor != .black {
+            panel.backgroundColor = .black
+        }
+        let black = NSColor.black.cgColor
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // NSNextStepFrame（contentView.superview）在浅色模式下会被系统显式写入纯白背景，必须一并压黑。
+        if let themeFrameLayer = contentView.superview?.layer, themeFrameLayer.backgroundColor != black {
+            themeFrameLayer.backgroundColor = black
+        }
+        contentView.wantsLayer = true
+        if contentView.layer?.backgroundColor != black {
+            contentView.layer?.backgroundColor = black
+        }
+        displayLayerView.wantsLayer = true
+        if displayLayerView.layer?.backgroundColor != black {
+            displayLayerView.layer?.backgroundColor = black
+        }
+        CATransaction.commit()
+    }
+
+    @discardableResult
+    private func applyTransform(to contentLayer: CALayer, fallbackBounds: CGRect) -> Bool {
+        let hostBounds = contentLayer.superlayer?.bounds ?? fallbackBounds
+        guard hostBounds.width > 1, hostBounds.height > 1 else { return false }
+
+        let subT = contentLayer.sublayerTransform
+        let videoSize = contentLayer.sublayers?.first?.frame.size ?? .zero
+        let renderedWidth: CGFloat
+        let renderedHeight: CGFloat
+        if videoSize.width > 1, videoSize.height > 1 {
+            // 用 2D 仿射包围盒计算渲染尺寸，兼容 Y 轴翻转或 90°/270° 旋转的竖屏视频。
+            let affineWidth = videoSize.width * abs(subT.m11) + videoSize.height * abs(subT.m21)
+            let affineHeight = videoSize.width * abs(subT.m12) + videoSize.height * abs(subT.m22)
+            renderedWidth = affineWidth > 1 ? affineWidth : contentLayer.bounds.width
+            renderedHeight = affineHeight > 1 ? affineHeight : contentLayer.bounds.height
+        } else {
+            renderedWidth = contentLayer.bounds.width
+            renderedHeight = contentLayer.bounds.height
+        }
+        guard renderedWidth > 1, renderedHeight > 1 else { return false }
+
+        let scaleX = hostBounds.width / renderedWidth
+        let scaleY = hostBounds.height / renderedHeight
+        let black = NSColor.black.cgColor
+        // 系统若已自行完成正确缩放（例如未来 macOS 修复了 AVKit 行为），保持无侵入，仅压黑宿主背景。
+        if abs(scaleX - 1.0) <= 0.01,
+           abs(scaleY - 1.0) <= 0.01,
+           CATransform3DIsIdentity(contentLayer.transform) {
+            if let superlayer = contentLayer.superlayer, superlayer.backgroundColor != black {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                superlayer.backgroundColor = black
+                CATransaction.commit()
+            }
+            return true
+        }
+
+        let targetTransform: CATransform3D
+        let basisNormX = hypot(subT.m11, subT.m12)
+        let basisNormY = hypot(subT.m21, subT.m22)
+        if abs(basisNormX - basisNormY) > 0.001 {
+            // 主窗口此前处于 stretch 拉伸模式时，按小窗自然比例还原。
+            targetTransform = CATransform3DMakeScale(scaleX, scaleY, 1)
+        } else {
+            let uniformScale = min(scaleX, scaleY)
+            targetTransform = CATransform3DMakeScale(uniformScale, uniformScale, 1)
+        }
+        let targetAnchor = CGPoint(x: 0.5, y: 0.5)
+        let targetPosition = CGPoint(x: hostBounds.midX, y: hostBounds.midY)
+
+        if transformedPiPContentLayer !== contentLayer {
+            transformedPiPContentLayer = contentLayer
+            originalPiPContentLayerAnchorPoint = contentLayer.anchorPoint
+            originalPiPContentLayerMasksToBounds = contentLayer.masksToBounds
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let superlayer = contentLayer.superlayer, superlayer.backgroundColor != black {
+            superlayer.backgroundColor = black
+        }
+        // 主窗口处于 .fill 模式时视频在 contentLayer 内可能超出 contentLayer.bounds，
+        // 关闭其 masksToBounds 以由小窗 CALayerHost 统一裁剪，避免出现裁切+黑边。
+        if contentLayer.masksToBounds {
+            contentLayer.masksToBounds = false
+        }
+        if contentLayer.anchorPoint != targetAnchor {
+            contentLayer.anchorPoint = targetAnchor
+        }
+        if abs(contentLayer.position.x - targetPosition.x) > 0.25
+            || abs(contentLayer.position.y - targetPosition.y) > 0.25 {
+            contentLayer.position = targetPosition
+        }
+        if !CATransform3DEqualToTransform(contentLayer.transform, targetTransform) {
+            contentLayer.transform = targetTransform
+        }
+        CATransaction.commit()
+        return true
+    }
+
+    private func restorePiPContentLayerTransform() {
+        let candidate = transformedPiPContentLayer
+            ?? Self.findSublayer(
+                in: player.pictureInPictureLayer,
+                matchingClassNameContaining: "AVSampleBufferDisplayLayerContentLayer"
+            )
+        let savedAnchor = originalPiPContentLayerAnchorPoint
+        let savedMasksToBounds = originalPiPContentLayerMasksToBounds
+        transformedPiPContentLayer = nil
+        originalPiPContentLayerAnchorPoint = nil
+        originalPiPContentLayerMasksToBounds = nil
+        guard let contentLayer = candidate else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !CATransform3DIsIdentity(contentLayer.transform) {
+            contentLayer.transform = CATransform3DIdentity
+        }
+        if let savedAnchor, contentLayer.anchorPoint != savedAnchor {
+            contentLayer.anchorPoint = savedAnchor
+        }
+        if let savedMasksToBounds, contentLayer.masksToBounds != savedMasksToBounds {
+            contentLayer.masksToBounds = savedMasksToBounds
+        }
+        let targetBounds = player.pictureInPictureLayer.bounds
+        if targetBounds.width > 1, targetBounds.height > 1 {
+            contentLayer.frame = targetBounds
+        }
+        player.pictureInPictureLayer.setNeedsLayout()
+        CATransaction.commit()
+    }
+
+    private func observePiPPanelResizeIfNeeded(_ panel: NSWindow) {
+        guard observedPiPPanel !== panel else { return }
+        observedPiPPanel = panel
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.pictureInPictureActiveSubject.value else { return }
+                _ = self.applyPictureInPicturePanelLayoutFix()
+            }
+        }
+        pipPanelResizeObserver = MacPiPNotificationToken(observer: observer)
+    }
+
+    private func teardownPictureInPicturePanelObservation() {
+        pipPanelLayoutTask?.cancel()
+        pipPanelLayoutTask = nil
+        pipPanelResizeObserver = nil
+        observedPiPPanel = nil
+    }
+
+    private func resetPictureInPictureState() {
+        teardownPictureInPicturePanelObservation()
+        restorePiPContentLayerTransform()
+        pictureInPictureActiveSubject.send(false)
+    }
+
+    private static func findSublayer(
+        in layer: CALayer,
+        matchingClassNameContaining substring: String
+    ) -> CALayer? {
+        if NSStringFromClass(type(of: layer)).contains(substring) {
+            return layer
+        }
+        for sublayer in layer.sublayers ?? [] {
+            if let nested = findSublayer(in: sublayer, matchingClassNameContaining: substring) {
+                return nested
+            }
+        }
+        return nil
+    }
+
+    private struct PiPPanelMatch {
+        let panel: NSWindow
+        let contentView: NSView
+        let displayLayerView: NSView
+        let isVisible: Bool
+    }
+
+    private static func findSampleBufferPiPPanelHierarchy() -> PiPPanelMatch? {
+        var hiddenFallback: PiPPanelMatch?
+        for window in NSApp.windows {
+            guard NSStringFromClass(type(of: window)).contains("PIPPanel"),
+                  let contentView = window.contentView,
+                  let displayLayerView = findSubview(
+                    in: contentView,
+                    matchingClassNameContaining: "AVPictureInPictureSampleBufferDisplayLayerView"
+                  ) else {
+                continue
+            }
+            let isVisible = window.isVisible && window.alphaValue > 0
+            let match = PiPPanelMatch(
+                panel: window,
+                contentView: contentView,
+                displayLayerView: displayLayerView,
+                isVisible: isVisible
+            )
+            if isVisible {
+                return match
+            }
+            if hiddenFallback == nil {
+                hiddenFallback = match
+            }
+        }
+        return hiddenFallback
+    }
+
+    private static func hasActiveConstraints(on view: NSView, in container: NSView) -> Bool {
+        let referencesView: (NSLayoutConstraint) -> Bool = { constraint in
+            constraint.isActive && (
+                (constraint.firstItem as AnyObject?) === view
+                    || (constraint.secondItem as AnyObject?) === view
+            )
+        }
+        return container.constraints.contains(where: referencesView)
+            || view.constraints.contains(where: referencesView)
+    }
+
+    private static func findSubview(
+        in view: NSView,
+        matchingClassNameContaining substring: String
+    ) -> NSView? {
+        for subview in view.subviews {
+            if NSStringFromClass(type(of: subview)).contains(substring) {
+                return subview
+            }
+            if let nested = findSubview(in: subview, matchingClassNameContaining: substring) {
+                return nested
+            }
+        }
+        return nil
     }
 
     private func handlePlaybackEvent(_ event: PlaybackEvent) {
         switch event {
         case .ready(let info):
             applyMediaInfo(info, from: player)
+            if let coordinator = player.pictureInPicture {
+                pictureInPicturePossibleSubject.send(coordinator.isPossible)
+            }
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
         case .firstFrame:
+            if let coordinator = player.pictureInPicture {
+                pictureInPicturePossibleSubject.send(coordinator.isPossible)
+            }
+            if pictureInPictureActiveSubject.value {
+                _ = applyPictureInPicturePanelLayoutFix()
+            }
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
 #if DEBUG
             if !performanceDidLogFirstFrame, let startedAt = performanceLoadStartedAt {
                 performanceDidLogFirstFrame = true
                 let elapsedMs = Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1_000)
-                VanmoLogger.player.info("[Debug][PlaybackPerf] event=firstFrame platform=macos engine=vplayer elapsedMs=\(elapsedMs, privacy: .public)")
+                let dvActive = player.isSystemDolbyVisionActive
+                VanmoLogger.player.info("[Debug][PlaybackPerf] event=firstFrame platform=macos engine=vplayer elapsedMs=\(elapsedMs, privacy: .public) systemDV=\(dvActive, privacy: .public)")
             }
 #endif
         case .timeUpdated(let seconds):
@@ -487,6 +1051,16 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             _ = isBuffering
 #endif
         case .stateChanged(let vState):
+            // performLoad（open + 初始续播 seek）尚未完成前保持 .loading，
+            // 避免 VPlayer 内部提前发出的 .ready/.buffering 导致黑屏阶段反复闪烁 loading。
+            if isPerformingLoad, vState != .failed {
+                return
+            }
+            // AsyncStream 队列里积压的 open 阶段 .ready/.preparing 可能在 play() 之后才被消费；
+            // 已处于 .playing 时忽略这两个打开态事件，避免短暂回退为 .paused 引起闪烁。
+            if stateSubject.value == .playing, (vState == .ready || vState == .preparing) {
+                return
+            }
             let mapped = mapState(vState)
             if stateSubject.value != mapped {
                 stateSubject.send(mapped)
@@ -500,7 +1074,9 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         case .decodeFallback(let codec):
             VanmoLogger.player.info("[MacVPlayerEngine] hardware->software decode fallback codec=\(codec, privacy: .public)")
         case .dolbyVision(let profile, let behavior):
-            VanmoLogger.player.info("[MacVPlayerEngine] Dolby Vision profile=\(profile, privacy: .public) mode=\(behavior.degradationReason, privacy: .public)")
+            let dvActive = player.isSystemDolbyVisionActive
+            VanmoLogger.player.info("[MacVPlayerEngine] Dolby Vision profile=\(profile, privacy: .public) mode=\(behavior.degradationReason, privacy: .public) systemDV=\(dvActive, privacy: .public)")
+            surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
         default:
             break
         }
@@ -722,4 +1298,16 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         VanmoLogger.player.info("[Debug][PlaybackPerf] event=sample platform=macos engine=vplayer fps=\(fps, privacy: .public) avSyncMs=\(avSyncMs, privacy: .public) droppedDelta=\(droppedDelta, privacy: .public) bytesDelta=\(bytesDelta, privacy: .public) videoBitrate=\(videoBitrate, privacy: .public) bufferingCount=\(bufferingCount, privacy: .public)")
     }
 #endif
+}
+
+private final class MacPiPNotificationToken {
+    private let observer: NSObjectProtocol
+
+    init(observer: NSObjectProtocol) {
+        self.observer = observer
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(observer)
+    }
 }

@@ -50,7 +50,19 @@ final class MacSettingsViewModel: ObservableObject {
     @Published var metadataCacheSize: String = L10n.tr("计算中...")
     @Published var showClearCacheAlert = false
     @Published var showClearMetadataCacheAlert = false
+    @Published var showClearOpenSubtitlesAlert = false
     @Published var showResetAlert = false
+    @Published var openSubtitlesAPIKey = ""
+    @Published var openSubtitlesUsername = ""
+    @Published var openSubtitlesPassword = ""
+    @Published var openSubtitlesStatusMessage: String?
+    @Published var isTestingOpenSubtitles = false
+
+    init() {
+        openSubtitlesAPIKey = OpenSubtitlesCredentialStore.apiKey ?? ""
+        openSubtitlesUsername = OpenSubtitlesCredentialStore.username ?? ""
+        openSubtitlesPassword = OpenSubtitlesCredentialStore.password ?? ""
+    }
 
     var subtitleTextColor: Color {
         get { Color(rgbaHex: subtitleTextColorHex) ?? .white }
@@ -146,6 +158,51 @@ final class MacSettingsViewModel: ObservableObject {
         await calculateCacheSize()
     }
 
+    @discardableResult
+    func saveOpenSubtitlesCredentials() -> Bool {
+        do {
+            try OpenSubtitlesCredentialStore.saveCredentials(
+                apiKey: openSubtitlesAPIKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: openSubtitlesUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: openSubtitlesPassword
+            )
+            openSubtitlesStatusMessage = L10n.tr("OpenSubtitles 配置已保存")
+            return true
+        } catch {
+            openSubtitlesStatusMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func testOpenSubtitlesLogin() async {
+        guard !isTestingOpenSubtitles else { return }
+        let trimmedAPIKey = openSubtitlesAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUsername = openSubtitlesUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasFormInput = !trimmedAPIKey.isEmpty || !trimmedUsername.isEmpty || !openSubtitlesPassword.isEmpty
+        if hasFormInput {
+            guard saveOpenSubtitlesCredentials() else { return }
+        }
+        isTestingOpenSubtitles = true
+        defer { isTestingOpenSubtitles = false }
+
+        do {
+            let response = try await OpenSubtitlesProvider.testLogin()
+            let quota = response.user.allowedDownloads.map { L10n.tr("，下载额度 %d", $0) } ?? ""
+            openSubtitlesStatusMessage = L10n.tr("登录成功：%@%@", response.user.level ?? "OpenSubtitles", quota)
+        } catch {
+            openSubtitlesStatusMessage = error.localizedDescription
+        }
+    }
+
+    func clearOpenSubtitlesCredentials(showStatusMessage: Bool = true) {
+        OpenSubtitlesCredentialStore.clearAll()
+        openSubtitlesEnabled = false
+        openSubtitlesAPIKey = ""
+        openSubtitlesUsername = ""
+        openSubtitlesPassword = ""
+        openSubtitlesStatusMessage = showStatusMessage ? L10n.tr("OpenSubtitles 配置已清除") : nil
+    }
+
     func resetAllSettings() {
         autoPlayNext = true
         resumePlayback = true
@@ -155,7 +212,7 @@ final class MacSettingsViewModel: ObservableObject {
         subtitleAutoLoad = true
         subtitleFontSize = 18
         subtitlePreferredLanguage = "zh"
-        openSubtitlesEnabled = false
+        clearOpenSubtitlesCredentials(showStatusMessage: false)
         subtitleTextColorHex = "#FFFFFFFF"
         subtitleBackgroundColorHex = "#00000099"
         subtitlePositionRaw = MacSubtitlePosition.bottom.rawValue

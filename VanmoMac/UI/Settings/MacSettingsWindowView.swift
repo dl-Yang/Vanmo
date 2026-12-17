@@ -49,6 +49,7 @@ struct MacSettingsWindowView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     @Environment(\.openWindow) private var openWindow
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var selectedTab: MacSettingsTab
     @State private var showLanguageRestartAlert = false
@@ -685,10 +686,171 @@ struct MacSettingsWindowView: View {
                     .padding(.vertical, 14)
                     .macCatGlassCard(theme: theme, cornerRadius: 16)
                 }
+
+                openSubtitlesSection
             }
             .padding(.horizontal, 28)
             .padding(.top, 16)
             .padding(.bottom, 20)
+        }
+    }
+
+    private var openSubtitlesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            sectionLabel("OPENSUBTITLES")
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(L10n.tr("启用 OpenSubtitles"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(theme.primaryText)
+                    Spacer()
+                    Toggle(L10n.tr("启用 OpenSubtitles"), isOn: $viewModel.openSubtitlesEnabled)
+                        .toggleStyle(MacCatAmberToggleStyle(theme: theme))
+                }
+
+                if viewModel.openSubtitlesEnabled {
+                    cardDivider
+
+                    VStack(spacing: 10) {
+                        openSubtitlesFieldRow(
+                            label: "API Key",
+                            placeholder: "OpenSubtitles API Key",
+                            text: $viewModel.openSubtitlesAPIKey
+                        )
+                        openSubtitlesFieldRow(
+                            label: L10n.tr("用户名"),
+                            placeholder: L10n.tr("用户名"),
+                            text: $viewModel.openSubtitlesUsername
+                        )
+                        openSubtitlesFieldRow(
+                            label: L10n.tr("密码"),
+                            placeholder: L10n.tr("密码"),
+                            text: $viewModel.openSubtitlesPassword,
+                            isSecure: true
+                        )
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            viewModel.saveOpenSubtitlesCredentials()
+                        } label: {
+                            Text(L10n.tr("保存配置"))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.accentAmber)
+                                .padding(.horizontal, 14)
+                                .frame(height: 30)
+                                .background(theme.amberTintFill, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(theme.strokeAmber, lineWidth: 0.85)
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isTestingOpenSubtitles)
+
+                        Button {
+                            Task { await viewModel.testOpenSubtitlesLogin() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if viewModel.isTestingOpenSubtitles {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                }
+                                Text(L10n.tr("测试登录"))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(theme.primaryText)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 30)
+                            .background(theme.surfacePill, in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(theme.strokeGlass, lineWidth: 0.85)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isTestingOpenSubtitles)
+
+                        Spacer(minLength: 8)
+
+                        Button(role: .destructive) {
+                            viewModel.showClearOpenSubtitlesAlert = true
+                        } label: {
+                            Text(L10n.tr("清除 OpenSubtitles 配置"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(theme.dangerRed)
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(viewModel.isTestingOpenSubtitles)
+                    }
+                    .padding(.top, 2)
+                }
+
+                if let message = viewModel.openSubtitlesStatusMessage, !message.isEmpty {
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .macCatGlassCard(theme: theme, cornerRadius: 16)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: viewModel.openSubtitlesEnabled)
+            .onChange(of: viewModel.openSubtitlesEnabled) { _, enabled in
+                if enabled {
+                    viewModel.openSubtitlesStatusMessage = nil
+                }
+            }
+            .alert(L10n.tr("清除 OpenSubtitles 配置"), isPresented: $viewModel.showClearOpenSubtitlesAlert) {
+                Button(L10n.tr("取消"), role: .cancel) {}
+                Button(L10n.tr("确定"), role: .destructive) {
+                    viewModel.clearOpenSubtitlesCredentials()
+                }
+            }
+
+            Text(L10n.tr("字幕外观为全局默认值，进入播放器后仍可临时调整。OpenSubtitles 搜索使用官方 REST API；下载需要账户额度，API Key、用户名和密码会保存在 Keychain。"))
+                .font(.system(size: 11))
+                .foregroundStyle(theme.secondaryText)
+                .lineSpacing(2.5)
+                .padding(.top, 2)
+        }
+    }
+
+    private func openSubtitlesFieldRow(
+        label: String,
+        placeholder: String,
+        text: Binding<String>,
+        isSecure: Bool = false
+    ) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(theme.secondaryText)
+                .frame(width: 82, alignment: .leading)
+
+            Group {
+                if isSecure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                }
+            }
+            .textFieldStyle(.plain)
+            .font(.system(size: 12.5))
+            .foregroundStyle(theme.primaryText)
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(theme.surfacePill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(theme.strokeGlass, lineWidth: 0.75)
+            }
+            .accessibilityLabel(label)
         }
     }
 

@@ -28,7 +28,14 @@ final class MacSearchViewModel: ObservableObject {
     private var connectionSnapshots: [SearchConnectionSnapshot] = []
     private var searchTask: Task<Void, Never>?
     private var searchGeneration = UUID()
+    private let servicePool = MacSearchServicePool()
     private let maxConcurrentRemoteSearches = 4
+
+    deinit {
+        searchTask?.cancel()
+        let pool = servicePool
+        Task { await pool.invalidateAll() }
+    }
 
     func setModelContext(_ context: ModelContext) {
         self.modelContext = context
@@ -41,6 +48,9 @@ final class MacSearchViewModel: ObservableObject {
                 : try? KeychainManager.shared.loadString(for: "conn_\(connection.id)")
             return SearchConnectionSnapshot(connection: connection, password: password)
         }
+        let pool = servicePool
+        let snapshots = connectionSnapshots
+        Task { await pool.retainOnly(snapshots) }
     }
 
     /// 删除连接前同步剔除搜索结果中的 MediaItem，避免 detach 后读属性崩溃。
@@ -51,6 +61,8 @@ final class MacSearchViewModel: ObservableObject {
         isSearching = false
 
         connectionSnapshots.removeAll { $0.id == connectionId }
+        let pool = servicePool
+        Task { await pool.invalidate(connectionId) }
         let nextSections = sections.compactMap { section -> SearchResultSection? in
             let items = section.items.filter { item in
                 guard !item.item.isDeleted else { return false }
@@ -83,8 +95,13 @@ final class MacSearchViewModel: ObservableObject {
             return
         }
 
+        // 同步进入搜索态并清空旧关键词结果，避免首字符闪现空态或防抖期间带着新“搜索中”提示展示旧结果。
+        isSearching = true
+        sections = []
+        results = []
+        searchedSourceCount = 0
+
         searchTask = Task {
-            isSearching = true
             defer {
                 if isCurrentSearch(generation) {
                     isSearching = false
@@ -96,14 +113,26 @@ final class MacSearchViewModel: ObservableObject {
         }
     }
 
-    private func searchAll(_ query: String, generation: UUID) async {
+    private func searchAll(
+        _ query: String,
+        generation: UUID
+    ) async {
         let localSections = searchLibrary(query)
-        let remotePayloads = await searchRemoteConnections(query)
-        let remoteSections = remotePayloads.compactMap { makeRemoteSection(from: $0) }
-        let nextSections = mergedSections(localSections + remoteSections)
-            .filter { !$0.items.isEmpty }
-
         guard !Task.isCancelled, isCurrentSearch(generation) else { return }
+        publish(localSections)
+
+        var remotePayloads: [RemoteSearchPayload] = []
+        await searchRemoteConnections(query) { payload in
+            guard !Task.isCancelled, isCurrentSearch(generation) else { return }
+            remotePayloads.append(payload)
+            remotePayloads.sort { $0.sourceName.localizedStandardCompare($1.sourceName) == .orderedAscending }
+            let remoteSections = remotePayloads.compactMap { makeRemoteSection(from: $0) }
+            publish(localSections + remoteSections)
+        }
+    }
+
+    private func publish(_ candidateSections: [SearchResultSection]) {
+        let nextSections = mergedSections(candidateSections).filter { !$0.items.isEmpty }
         sections = nextSections
         results = nextSections.flatMap { section in section.items.map(\.item) }
         searchedSourceCount = nextSections.count
@@ -200,77 +229,100 @@ final class MacSearchViewModel: ObservableObject {
         }
     }
 
-    private func searchRemoteConnections(_ query: String) async -> [RemoteSearchPayload] {
+    private func searchRemoteConnections(
+        _ query: String,
+        onPayload: (RemoteSearchPayload) -> Void
+    ) async {
         let snapshots = connectionSnapshots.filter(\.isSearchEligible)
-        guard !snapshots.isEmpty else { return [] }
+        guard !snapshots.isEmpty else { return }
+        let pool = servicePool
 
-        return await withTaskGroup(of: RemoteSearchPayload?.self) { group in
+        await withTaskGroup(of: RemoteSearchPayload?.self) { group in
             var iterator = snapshots.makeIterator()
             for _ in 0..<maxConcurrentRemoteSearches {
                 guard let snapshot = iterator.next() else { break }
                 group.addTask {
-                    await Self.remoteSearchPayload(query: query, snapshot: snapshot)
+                    await Self.remoteSearchPayload(query: query, snapshot: snapshot, pool: pool)
                 }
             }
 
-            var payloads: [RemoteSearchPayload] = []
             while let payload = await group.next() {
                 if let payload, !Task.isCancelled {
-                    payloads.append(payload)
+                    onPayload(payload)
                 }
                 if let snapshot = iterator.next() {
                     group.addTask {
-                        await Self.remoteSearchPayload(query: query, snapshot: snapshot)
+                        await Self.remoteSearchPayload(query: query, snapshot: snapshot, pool: pool)
                     }
                 }
             }
-            return payloads.sorted { $0.sourceName.localizedStandardCompare($1.sourceName) == .orderedAscending }
         }
     }
 
     private nonisolated static func remoteSearchPayload(
         query: String,
-        snapshot: SearchConnectionSnapshot
+        snapshot: SearchConnectionSnapshot,
+        pool: MacSearchServicePool
     ) async -> RemoteSearchPayload? {
-        let service = RemoteServiceFactory.create(for: snapshot.type)
+        do {
+            try await pool.acquireLease(for: snapshot.id)
+        } catch {
+            return nil
+        }
+        defer {
+            Task { await pool.releaseLease(for: snapshot.id) }
+        }
 
+        let lease: MacSearchServiceLease
         do {
             try Task.checkCancellation()
-            try await service.connect(config: snapshot.config)
+            lease = try await pool.service(for: snapshot, forceReconnect: false)
+        } catch {
+            return nil
+        }
 
-            if let provider = service as? MediaSearchProviding {
-                let items = try await provider.searchMedia(query: query, limit: 30)
-                await service.disconnect()
-                return RemoteSearchPayload(
-                    connectionId: snapshot.id,
-                    sourceName: snapshot.name,
-                    sourceSubtitle: snapshot.type.displayName,
-                    serverItems: items,
-                    files: []
-                )
-            }
+        do {
+            return try await fetchRemotePayload(query: query, snapshot: snapshot, service: lease.service)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // 只有复用的旧会话才可能是过期（token 失效、SMB 断链）；新建连接失败不再重试，避免离线或密码错误时代价翻倍。
+            guard lease.isReused, !Task.isCancelled,
+                  let fresh = try? await pool.service(for: snapshot, forceReconnect: true) else { return nil }
+            return try? await fetchRemotePayload(query: query, snapshot: snapshot, service: fresh.service)
+        }
+    }
 
-            guard snapshot.isFileSearchable else {
-                await service.disconnect()
-                return nil
-            }
+    private nonisolated static func fetchRemotePayload(
+        query: String,
+        snapshot: SearchConnectionSnapshot,
+        service: RemoteFileService
+    ) async throws -> RemoteSearchPayload? {
+        try Task.checkCancellation()
 
-            let rootPath = (snapshot.path?.isEmpty == false ? snapshot.path : nil) ?? "/"
-            let matches = try await service.search(query: query, path: rootPath, maxDepth: 2, limit: 40)
-            let fileHits = await fileHits(from: matches.filter(\.isVideo), service: service)
-
-            await service.disconnect()
+        if let provider = service as? MediaSearchProviding {
+            let items = try await provider.searchMedia(query: query, limit: 30)
             return RemoteSearchPayload(
                 connectionId: snapshot.id,
                 sourceName: snapshot.name,
                 sourceSubtitle: snapshot.type.displayName,
-                serverItems: [],
-                files: fileHits
+                serverItems: items,
+                files: []
             )
-        } catch {
-            await service.disconnect()
-            return nil
         }
+
+        guard snapshot.isFileSearchable else { return nil }
+
+        let rootPath = (snapshot.path?.isEmpty == false ? snapshot.path : nil) ?? "/"
+        let matches = try await service.search(query: query, path: rootPath, maxDepth: 2, limit: 40)
+        let fileHits = await fileHits(from: matches.filter(\.isVideo), service: service)
+        return RemoteSearchPayload(
+            connectionId: snapshot.id,
+            sourceName: snapshot.name,
+            sourceSubtitle: snapshot.type.displayName,
+            serverItems: [],
+            files: fileHits
+        )
     }
 
     private nonisolated static func fileHits(
@@ -403,7 +455,201 @@ final class MacSearchViewModel: ObservableObject {
     }
 }
 
-private struct SearchConnectionSnapshot: Sendable {
+private final class MacSearchServiceBox: @unchecked Sendable {
+    let service: RemoteFileService
+
+    init(_ service: RemoteFileService) {
+        self.service = service
+    }
+}
+
+private struct MacSearchServiceLease: @unchecked Sendable {
+    let service: RemoteFileService
+    let isReused: Bool
+}
+
+/// 按连接缓存已连上的服务并维护单连接串行租约：
+/// - 不同连接并行搜索，单个慢/离线源不会阻塞其他快速源；
+/// - 同一连接的非线程安全服务（如 SMBService）严格串行使用，淘汰时等在途租约释放后再断开。
+private actor MacSearchServicePool {
+    private struct Entry {
+        let snapshot: SearchConnectionSnapshot
+        let task: Task<MacSearchServiceBox, Error>
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private struct Slot {
+        var entry: Entry?
+        var isLeased = false
+        var waiters: [Waiter] = []
+        var pendingDisconnects: [Entry] = []
+    }
+
+    private var slots: [UUID: Slot] = [:]
+
+    func acquireLease(for connectionId: UUID) async throws {
+        try Task.checkCancellation()
+        if slots[connectionId]?.isLeased != true {
+            var slot = slots[connectionId] ?? Slot()
+            slot.isLeased = true
+            slots[connectionId] = slot
+            return
+        }
+
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                enqueueWaiter(id: waiterID, connectionId: connectionId, continuation: continuation)
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID, connectionId: connectionId) }
+        }
+    }
+
+    func releaseLease(for connectionId: UUID) {
+        guard var slot = slots[connectionId] else { return }
+        let disconnects = slot.pendingDisconnects
+        slot.pendingDisconnects.removeAll()
+        for entry in disconnects {
+            disconnect(entry)
+        }
+
+        if !slot.waiters.isEmpty {
+            let next = slot.waiters.removeFirst()
+            slot.isLeased = true
+            slots[connectionId] = slot
+            next.continuation.resume()
+            return
+        }
+
+        slot.isLeased = false
+        if slot.entry == nil {
+            slots[connectionId] = nil
+        } else {
+            slots[connectionId] = slot
+        }
+    }
+
+    func service(for snapshot: SearchConnectionSnapshot, forceReconnect: Bool) async throws -> MacSearchServiceLease {
+        var slot = slots[snapshot.id] ?? Slot()
+        let task: Task<MacSearchServiceBox, Error>
+        let isReused: Bool
+        if let entry = slot.entry, !forceReconnect, entry.snapshot == snapshot {
+            task = entry.task
+            isReused = true
+        } else {
+            isReused = false
+            if let oldEntry = slot.entry {
+                slot.entry = nil
+                oldEntry.task.cancel()
+                disconnect(oldEntry)
+            }
+            task = Task {
+                try Task.checkCancellation()
+                let service = RemoteServiceFactory.create(for: snapshot.type)
+                try await service.connect(config: snapshot.config)
+                return MacSearchServiceBox(service)
+            }
+            slot.entry = Entry(snapshot: snapshot, task: task)
+            slots[snapshot.id] = slot
+        }
+
+        do {
+            let box = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            return MacSearchServiceLease(service: box.service, isReused: isReused)
+        } catch {
+            if slots[snapshot.id]?.entry?.task == task {
+                slots[snapshot.id]?.entry = nil
+            }
+            throw error
+        }
+    }
+
+    func invalidate(_ connectionId: UUID) {
+        guard var slot = slots[connectionId] else { return }
+        if let entry = slot.entry {
+            slot.entry = nil
+            scheduleDisconnect(entry, in: &slot)
+        }
+        if !slot.isLeased && slot.waiters.isEmpty && slot.pendingDisconnects.isEmpty {
+            slots[connectionId] = nil
+        } else {
+            slots[connectionId] = slot
+        }
+    }
+
+    func invalidateAll() {
+        for connectionId in Array(slots.keys) {
+            invalidate(connectionId)
+        }
+    }
+
+    func retainOnly(_ snapshots: [SearchConnectionSnapshot]) {
+        let current = Dictionary(snapshots.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for connectionId in Array(slots.keys) {
+            guard let entry = slots[connectionId]?.entry, current[connectionId] != entry.snapshot else {
+                continue
+            }
+            invalidate(connectionId)
+        }
+    }
+
+    private func enqueueWaiter(
+        id: UUID,
+        connectionId: UUID,
+        continuation: CheckedContinuation<Void, Error>
+    ) {
+        if Task.isCancelled {
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        var slot = slots[connectionId] ?? Slot()
+        if !slot.isLeased {
+            slot.isLeased = true
+            slots[connectionId] = slot
+            continuation.resume()
+            return
+        }
+        slot.waiters.append(Waiter(id: id, continuation: continuation))
+        slots[connectionId] = slot
+    }
+
+    private func cancelWaiter(id: UUID, connectionId: UUID) {
+        guard var slot = slots[connectionId],
+              let index = slot.waiters.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let waiter = slot.waiters.remove(at: index)
+        slots[connectionId] = slot
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func scheduleDisconnect(_ entry: Entry, in slot: inout Slot) {
+        entry.task.cancel()
+        if slot.isLeased {
+            slot.pendingDisconnects.append(entry)
+        } else {
+            disconnect(entry)
+        }
+    }
+
+    private func disconnect(_ entry: Entry) {
+        Task {
+            guard let box = try? await entry.task.value else { return }
+            await box.service.disconnect()
+        }
+    }
+}
+
+private struct SearchConnectionSnapshot: Sendable, Equatable {
     let id: UUID
     let name: String
     let type: ConnectionType

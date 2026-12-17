@@ -192,15 +192,108 @@ final class MacLibraryViewModel: ObservableObject {
         }
     }
 
-    /// 轻量刷新首页「历史记录」区（播放进度保存后由 Root 触发）。
+    /// 轻量刷新首页「历史记录」区与预览缓存中的观看进度（播放窗口关闭后由 Root 触发）。
     func reloadWatchHistory() async {
         guard let context = modelContext else { return }
+        let didUpdateFolderPreviews = syncPreviewProgressFromLocalStore(in: context)
         do {
             try await reloadHighlights(in: context)
         } catch {
             errorMessage = error.localizedDescription
             showError = true
         }
+        if didUpdateFolderPreviews, !folderPreviews.isEmpty, !isRefreshingEmbyHome {
+            await persistHomeCache()
+        }
+    }
+
+    /// 一次性按连接批量索引本地 MediaItem，避免主线程对每条首页预览项做 O(N) 重复扫描。
+    private func syncPreviewProgressFromLocalStore(in context: ModelContext) -> Bool {
+        let allFolderItems = folderPreviews.values.flatMap { $0 }
+        let allScannedItems = scannedFolderPreviews.values.flatMap { $0 }
+        guard !allFolderItems.isEmpty || !allScannedItems.isEmpty else { return false }
+
+        let connectionIds = Set(
+            (allFolderItems + allScannedItems).compactMap(\.sourceConnectionId)
+        )
+        var byServerId: [String: MediaItem] = [:]
+        var byURL: [String: MediaItem] = [:]
+
+        for connectionId in connectionIds {
+            let targetConnectionId: UUID? = connectionId
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { mediaItem in
+                    mediaItem.sourceConnectionId == targetConnectionId
+                }
+            )
+            guard let storedItems = try? context.fetch(descriptor) else { continue }
+            for stored in storedItems {
+                if let serverId = stored.serverId, !serverId.isEmpty {
+                    let key = "\(connectionId.uuidString)::\(serverId)"
+                    if let existing = byServerId[key] {
+                        if (stored.lastPlayedAt ?? .distantPast) >= (existing.lastPlayedAt ?? .distantPast) {
+                            byServerId[key] = stored
+                        }
+                    } else {
+                        byServerId[key] = stored
+                    }
+                }
+                let urlKey = "\(connectionId.uuidString)::\(stored.fileURL.standardizedFileURL.absoluteString)"
+                if let existing = byURL[urlKey] {
+                    if (stored.lastPlayedAt ?? .distantPast) >= (existing.lastPlayedAt ?? .distantPast) {
+                        byURL[urlKey] = stored
+                    }
+                } else {
+                    byURL[urlKey] = stored
+                }
+            }
+        }
+
+        func applyStoredState(to preview: MediaItem) -> Bool {
+            guard let connectionId = preview.sourceConnectionId else { return false }
+            let stored: MediaItem?
+            if let serverId = preview.serverId, !serverId.isEmpty {
+                stored = byServerId["\(connectionId.uuidString)::\(serverId)"]
+                    ?? byURL["\(connectionId.uuidString)::\(preview.fileURL.standardizedFileURL.absoluteString)"]
+            } else {
+                stored = byURL["\(connectionId.uuidString)::\(preview.fileURL.standardizedFileURL.absoluteString)"]
+            }
+            guard let stored, stored !== preview else { return false }
+
+            var changed = false
+            if abs(preview.lastPlaybackPosition - stored.lastPlaybackPosition) >= 0.5 {
+                preview.lastPlaybackPosition = stored.lastPlaybackPosition
+                changed = true
+            }
+            if preview.lastPlayedAt != stored.lastPlayedAt {
+                preview.lastPlayedAt = stored.lastPlayedAt
+                changed = true
+            }
+            if preview.isWatched != stored.isWatched {
+                preview.isWatched = stored.isWatched
+                changed = true
+            }
+            if preview.isFavorite != stored.isFavorite {
+                preview.isFavorite = stored.isFavorite
+                changed = true
+            }
+            if preview.duration <= 0, stored.duration > 0 {
+                preview.duration = stored.duration
+                changed = true
+            }
+            return changed
+        }
+
+        var didUpdateFolderPreviews = false
+        for previewItem in allFolderItems {
+            if applyStoredState(to: previewItem) {
+                didUpdateFolderPreviews = true
+            }
+        }
+        for previewItem in allScannedItems {
+            _ = applyStoredState(to: previewItem)
+        }
+        return didUpdateFolderPreviews
     }
 
     func reload(filter: MacLibraryFilter = .all, section: MacSidebarSection = .home) {
@@ -374,6 +467,8 @@ final class MacLibraryViewModel: ObservableObject {
                         connection: connection,
                         service: service
                     )
+                } else {
+                    syncFolderPreviewProgress(from: liveItems, connectionId: connection.id)
                 }
             } catch {
                 firstError = firstError ?? error.localizedDescription
@@ -402,9 +497,34 @@ final class MacLibraryViewModel: ObservableObject {
             embyHomeError = firstError
         }
 
-        // 未刷新 preview，或本轮没有任何结构/preview 变化时，不落盘。
-        if refreshFolderPreviews, homeCacheDirtyThisRefresh {
+        // 本轮没有任何结构/preview 或进度变化时，不落盘。
+        if homeCacheDirtyThisRefresh {
             await persistHomeCache()
+        }
+    }
+
+    private func syncFolderPreviewProgress(from liveItems: [ServerMediaItem], connectionId: UUID) {
+        guard !liveItems.isEmpty else { return }
+        let byServerId = Dictionary(
+            liveItems.map { ($0.serverId, $0) },
+            uniquingKeysWith: { first, second in
+                first.lastPlaybackPosition >= second.lastPlaybackPosition ? first : second
+            }
+        )
+        let prefix = "\(connectionId.uuidString)::"
+        for (key, items) in folderPreviews where key.hasPrefix(prefix) {
+            for preview in items {
+                guard let serverId = preview.serverId, let live = byServerId[serverId] else { continue }
+                if (live.lastPlaybackPosition > 0 || preview.lastPlaybackPosition > 0)
+                    && abs(preview.lastPlaybackPosition - live.lastPlaybackPosition) >= 0.5 {
+                    preview.lastPlaybackPosition = live.lastPlaybackPosition
+                    homeCacheDirtyThisRefresh = true
+                }
+                if let lastPlayedAt = live.lastPlayedAt, preview.lastPlayedAt != lastPlayedAt {
+                    preview.lastPlayedAt = lastPlayedAt
+                    homeCacheDirtyThisRefresh = true
+                }
+            }
         }
     }
 

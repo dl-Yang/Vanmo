@@ -39,6 +39,8 @@ struct MacMediaDetailView: View {
                 modelContext: modelContext,
                 autoDownloadMetadata: metadataAutoDownload
             )
+            guard !Task.isCancelled else { return }
+            store.syncLocalPlaybackStates(for: item, in: modelContext)
 #if DEBUG
             store.installDebugHeroWalkEpisodesIfNeeded(for: item)
             if DownloadHeroWalkFixtures.shouldAutoEnqueue {
@@ -53,6 +55,9 @@ struct MacMediaDetailView: View {
                 }
             }
 #endif
+        }
+        .onChange(of: appState.watchHistoryChangeNonce) { _, _ in
+            store.syncLocalPlaybackStates(for: item, in: modelContext)
         }
         .onAppear {
             guard mediaPurgeHandlerId == nil else { return }
@@ -342,11 +347,10 @@ struct MacMediaDetailView: View {
             if item.mediaType == .tvShow {
                 guard let episode = store.nextEpisodeToPlay else { return }
                 let episodeItem = store.makeEpisodeItem(from: episode, show: item)
-                appState.play(episodeItem)
+                let startPosition = PlaybackPreferences.resumePlaybackEnabled ? episode.lastPlaybackPosition : 0
+                appState.play(episodeItem, from: startPosition)
             } else {
-                let startPosition = UserDefaults.standard.bool(forKey: "playback.resumePlayback")
-                    ? item.lastPlaybackPosition
-                    : 0
+                let startPosition = PlaybackPreferences.resumePlaybackEnabled ? item.lastPlaybackPosition : 0
                 appState.play(item, from: startPosition)
             }
         } label: {
@@ -639,7 +643,8 @@ struct MacMediaDetailView: View {
 
         return Button {
             let episodeItem = store.makeEpisodeItem(from: episode, show: item)
-            appState.play(episodeItem)
+            let startPosition = PlaybackPreferences.resumePlaybackEnabled ? episode.lastPlaybackPosition : 0
+            appState.play(episodeItem, from: startPosition)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack {

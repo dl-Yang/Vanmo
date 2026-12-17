@@ -12,18 +12,29 @@ struct MacPlayerView: View {
     @State private var debugHoldLoading = false
     @State private var playbackStalled = false
     @State private var lastPlaybackAdvance = Date()
+    @State private var hasPlaybackAdvancedSinceLoad = false
+    @State private var startupBaselineTime: TimeInterval?
+    @State private var displayedLoadingChrome = true
+    @State private var pendingLoadingChromeTarget: Bool?
+    @State private var loadingChromeTask: Task<Void, Never>?
     @State private var activeDrawerTab: MacPlayerDrawerTab?
 
-    private var showsLoadingChrome: Bool {
+    private var rawWantsLoadingChrome: Bool {
         if debugHoldLoading { return true }
         switch viewModel.playbackState {
-        case .playing:
-            return playbackStalled
-        case .paused:
-            return false
-        default:
+        case .idle, .loading, .buffering:
             return true
+        case .playing:
+            // 首帧渲染后若解码/缓冲管线尚未真正推进时钟，延续开场 loading，
+            // 避免首帧出现瞬间先灭灯再因缓冲/卡顿反复闪烁。
+            return !hasPlaybackAdvancedSinceLoad || playbackStalled
+        case .paused, .ended, .error:
+            return false
         }
+    }
+
+    private var showsLoadingChrome: Bool {
+        displayedLoadingChrome
     }
 
     init(item: MediaItem, startPosition: TimeInterval) {
@@ -32,29 +43,143 @@ struct MacPlayerView: View {
 
     var body: some View {
         configuredSurface
-            .onChange(of: viewModel.currentTime) { _, _ in
+            .onChange(of: viewModel.currentTime) { _, newTime in
                 lastPlaybackAdvance = Date()
                 playbackStalled = false
+                if viewModel.playbackState == .playing, !hasPlaybackAdvancedSinceLoad, newTime.isFinite {
+                    if let baseline = startupBaselineTime {
+                        if abs(newTime - baseline) >= 0.05 {
+                            hasPlaybackAdvancedSinceLoad = true
+                        }
+                    } else {
+                        startupBaselineTime = newTime
+                    }
+                }
+                reconcileLoadingChrome()
             }
             .onChange(of: viewModel.playbackState) { _, state in
                 lastPlaybackAdvance = Date()
-                if state != .playing {
+                switch state {
+                case .idle, .loading:
+                    hasPlaybackAdvancedSinceLoad = false
+                    startupBaselineTime = nil
+                    playbackStalled = false
+                case .playing:
+                    if !hasPlaybackAdvancedSinceLoad, startupBaselineTime == nil, viewModel.currentTime.isFinite {
+                        startupBaselineTime = viewModel.currentTime
+                    }
+                default:
                     playbackStalled = false
                 }
+                reconcileLoadingChrome()
+            }
+            .onChange(of: debugHoldLoading) { _, _ in
+                reconcileLoadingChrome()
+            }
+            .onChange(of: playbackStalled) { _, _ in
+                reconcileLoadingChrome()
             }
             .task(id: viewModel.playbackState) {
                 guard viewModel.playbackState == .playing else { return }
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 200_000_000)
                     guard viewModel.playbackState == .playing else { return }
-                    if Date().timeIntervalSince(lastPlaybackAdvance) > 1.2 {
+                    if hasPlaybackAdvancedSinceLoad,
+                       Date().timeIntervalSince(lastPlaybackAdvance) > 1.2 {
                         playbackStalled = true
                     }
                 }
             }
     }
 
+    private func reconcileLoadingChrome() {
+        let wants = rawWantsLoadingChrome
+        if wants == displayedLoadingChrome {
+            loadingChromeTask?.cancel()
+            loadingChromeTask = nil
+            pendingLoadingChromeTarget = nil
+            return
+        }
+
+        // 1. 初始加载或显式暂停/结束/报错：立即响应，不引入多余延迟。
+        if debugHoldLoading {
+            setDisplayedLoadingChromeImmediately(true)
+            return
+        }
+        switch viewModel.playbackState {
+        case .idle, .loading:
+            setDisplayedLoadingChromeImmediately(true)
+            return
+        case .paused, .ended, .error:
+            setDisplayedLoadingChromeImmediately(false)
+            return
+        case .playing, .buffering:
+            break
+        }
+
+        // 若已在向同一目标值防抖计时，不重置计时器，避免每 100ms 一次的 currentTime 推进把灭灯计时饿死。
+        if pendingLoadingChromeTarget == wants, loadingChromeTask != nil {
+            return
+        }
+
+        // 2. 起播后进入缓冲/卡顿：延迟 350ms 再亮灯，过滤掉瞬时微缓冲闪烁；
+        //    退出缓冲恢复播放：持续稳定播放 250ms 再灭灯，避免多次连续缓冲间出现灭→亮→灭抖动。
+        let delay: Duration = wants ? .milliseconds(350) : .milliseconds(250)
+        loadingChromeTask?.cancel()
+        pendingLoadingChromeTarget = wants
+        loadingChromeTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            if rawWantsLoadingChrome == wants {
+                displayedLoadingChrome = wants
+            }
+            pendingLoadingChromeTarget = nil
+            loadingChromeTask = nil
+        }
+    }
+
+    private func setDisplayedLoadingChromeImmediately(_ value: Bool) {
+        loadingChromeTask?.cancel()
+        loadingChromeTask = nil
+        pendingLoadingChromeTarget = nil
+        if displayedLoadingChrome != value {
+            displayedLoadingChrome = value
+        }
+    }
+
     private var configuredSurface: some View {
+        surfaceWithCommandListeners
+            .task {
+                await viewModel.onAppear(
+                    modelContext: modelContext,
+                    connectionsViewModel: connectionsViewModel
+                )
+            }
+#if DEBUG
+            .task {
+                await runDebugPlayerScriptIfNeeded()
+            }
+#endif
+            .onDisappear {
+                loadingChromeTask?.cancel()
+                loadingChromeTask = nil
+                pendingLoadingChromeTarget = nil
+                viewModel.cleanup()
+                appState.unregisterActivePlayer()
+                reloadLibrary()
+            }
+            .alert(L10n.tr("提示"), isPresented: alertBinding) {
+                Button(L10n.tr("确定"), role: .cancel) {
+                    viewModel.alertMessage = nil
+                }
+            } message: {
+                if let message = viewModel.alertMessage {
+                    Text(message)
+                }
+            }
+    }
+
+    private var surfaceWithShortcuts: some View {
         playbackSurface
             .background(.black)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -71,11 +196,16 @@ struct MacPlayerView: View {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                         debugHoldLoading = false
                     }
-            }
+                }
 #endif
-        }
-        .onChange(of: viewModel.isPlaying) { _, newValue in
+            }
+            .onChange(of: viewModel.isPlaying) { _, newValue in
                 appState.syncPlayerPlayingState(newValue)
+            }
+            .onChange(of: viewModel.isPictureInPictureActive) { _, isActive in
+                appState.syncPlayerPictureInPictureState(isActive)
+                // 进出 PiP 时视图层级在控制层与占位层间切换，恢复键盘焦点确保 P / Space 等快捷键持续响应。
+                isFocused = true
             }
             .onKeyPress(.space) {
                 viewModel.togglePlayPause()
@@ -101,10 +231,19 @@ struct MacPlayerView: View {
                 viewModel.toggleFullScreen()
                 return .handled
             }
+            .onKeyPress(characters: CharacterSet(charactersIn: "pP")) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                viewModel.togglePictureInPicture()
+                return .handled
+            }
             .onKeyPress(.escape) {
                 closePlayer()
                 return .handled
             }
+    }
+
+    private var surfaceWithCommandListeners: some View {
+        surfaceWithShortcuts
             .onReceive(NotificationCenter.default.publisher(for: .macPlayerTogglePlayPause)) { _ in
                 viewModel.togglePlayPause()
             }
@@ -123,33 +262,11 @@ struct MacPlayerView: View {
             .onReceive(NotificationCenter.default.publisher(for: .macPlayerToggleFullScreen)) { _ in
                 viewModel.toggleFullScreen()
             }
+            .onReceive(NotificationCenter.default.publisher(for: .macPlayerTogglePictureInPicture)) { _ in
+                viewModel.togglePictureInPicture()
+            }
             .onReceive(NotificationCenter.default.publisher(for: .macPlayerClose)) { _ in
                 closePlayer()
-            }
-            .task {
-                await viewModel.onAppear(
-                    modelContext: modelContext,
-                    connectionsViewModel: connectionsViewModel
-                )
-            }
-#if DEBUG
-            .task {
-                await runDebugPlayerScriptIfNeeded()
-            }
-#endif
-            .onDisappear {
-                viewModel.cleanup()
-                appState.unregisterActivePlayer()
-                reloadLibrary()
-            }
-            .alert(L10n.tr("提示"), isPresented: alertBinding) {
-                Button(L10n.tr("确定"), role: .cancel) {
-                    viewModel.alertMessage = nil
-                }
-            } message: {
-                if let message = viewModel.alertMessage {
-                    Text(message)
-                }
             }
     }
 
@@ -159,47 +276,100 @@ struct MacPlayerView: View {
                 MacVPlayerView(
                     player: vplayer,
                     scaleMode: viewModel.config.scaleMode,
-                    renderRevision: viewModel.vplayerRenderRevision
+                    renderRevision: viewModel.vplayerRenderRevision,
+                    surfaceSyncRevision: viewModel.vplayerSurfaceSyncRevision,
+                    isPictureInPictureActive: viewModel.isPictureInPictureActive
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
             } else {
-                MacAVPlayerView(player: viewModel.player, videoGravity: viewModel.videoGravity)
+                MacAVPlayerView(
+                    player: viewModel.player,
+                    videoGravity: viewModel.videoGravity,
+                    configureRevision: viewModel.avPlayerSurfaceRevision,
+                    pictureInPicture: viewModel.avPictureInPicture
+                )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .ignoresSafeArea()
             }
 
-            MacSubtitleOverlayView(
-                content: viewModel.currentSubtitleContent,
-                style: viewModel.subtitleStyle
-            )
-            .ignoresSafeArea()
+            if !viewModel.isPictureInPictureActive {
+                MacSubtitleOverlayView(
+                    content: viewModel.currentSubtitleContent,
+                    style: viewModel.subtitleStyle
+                )
+                .ignoresSafeArea()
 
-            LinearGradient(
-                stops: [
-                    .init(color: MacDesignTokens.catSilhouette.opacity(0.60), location: 0),
-                    .init(color: MacDesignTokens.catSilhouette.opacity(0), location: 0.25),
-                    .init(color: MacDesignTokens.catSilhouette.opacity(0), location: 0.72),
-                    .init(color: MacDesignTokens.catSilhouette.opacity(0.80), location: 1)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+                LinearGradient(
+                    stops: [
+                        .init(color: MacDesignTokens.catSilhouette.opacity(0.60), location: 0),
+                        .init(color: MacDesignTokens.catSilhouette.opacity(0), location: 0.25),
+                        .init(color: MacDesignTokens.catSilhouette.opacity(0), location: 0.72),
+                        .init(color: MacDesignTokens.catSilhouette.opacity(0.80), location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
-            MacPlayerControlsOverlay(
-                viewModel: viewModel,
-                item: appState.playerItem,
-                title: appState.playerItem?.displayTitle ?? appState.playerItem?.title ?? L10n.tr("播放器"),
-                showsLoadingChrome: showsLoadingChrome,
-                activeDrawerTab: $activeDrawerTab
-            )
+                MacPlayerControlsOverlay(
+                    viewModel: viewModel,
+                    item: appState.playerItem,
+                    title: appState.playerItem?.displayTitle ?? appState.playerItem?.title ?? L10n.tr("播放器"),
+                    showsLoadingChrome: showsLoadingChrome,
+                    activeDrawerTab: $activeDrawerTab
+                )
+            } else {
+                pictureInPicturePlaceholder
+            }
         }
         .overlay {
             if showsLoadingChrome {
                 ScreenEdgeLoadingLight()
                     .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var pictureInPicturePlaceholder: some View {
+        ZStack {
+            Color.black
+                .ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                Image(systemName: "pip.fill")
+                    .font(.system(size: 32, weight: .medium))
+                    .foregroundStyle(MacDesignTokens.Cinema.amber)
+                    .accessibilityHidden(true)
+
+                Text(L10n.tr("正在画中画中播放"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(MacDesignTokens.Cinema.textIvory)
+
+                Button {
+                    viewModel.stopPictureInPicture()
+                } label: {
+                    Text(L10n.tr("退出画中画"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(MacDesignTokens.Cinema.amber)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(MacDesignTokens.Cinema.amberTint, in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(MacDesignTokens.Cinema.strokeAmber, lineWidth: 0.9)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.tr("退出画中画"))
+            }
+            .padding(.horizontal, 26)
+            .padding(.vertical, 20)
+            .background(MacDesignTokens.Cinema.panelGlass, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(MacDesignTokens.Cinema.strokeGlass, lineWidth: 1)
             }
         }
     }
