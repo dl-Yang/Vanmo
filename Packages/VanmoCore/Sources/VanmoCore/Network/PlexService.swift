@@ -1316,24 +1316,25 @@ public enum PlexEpisodeFetcher {
         try validatePlexResponse(response, body: data, context: "fetch season episodes")
 
         let result = try JSONDecoder().decode(PlexMediaContainerResponse.self, from: data)
-        let items = (result.mediaContainer.metadata ?? []).compactMap { meta in
+        let rawItems = result.mediaContainer.metadata ?? []
+        let items = rawItems.compactMap { meta in
             mapEpisode(meta, seasonNumberOverride: seasonNumber, context: context)
         }
         let total: Int
         if let totalSize = result.mediaContainer.totalSize {
             total = totalSize
-        } else if items.count >= pageSize {
+        } else if rawItems.count >= pageSize {
             // totalSize 缺失时用「再多一页」哨兵，避免满页却被当成最后一页
-            total = startIndex + items.count + 1
+            total = startIndex + rawItems.count + 1
         } else {
-            total = startIndex + items.count
+            total = startIndex + rawItems.count
         }
 
         VanmoLogger.network.info(
-            "[Plex] Fetched \(items.count) episodes (total=\(total)) seasonKey=\(seasonRatingKey)"
+            "[Plex] Fetched \(items.count) episodes (raw=\(rawItems.count), total=\(total)) seasonKey=\(seasonRatingKey)"
         )
 
-        return EpisodePage(items: items, totalRecordCount: total)
+        return EpisodePage(items: items, totalRecordCount: total, rawItemCount: rawItems.count)
     }
 
     private static func mapEpisode(

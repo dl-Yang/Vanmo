@@ -10,6 +10,7 @@ struct MacSearchField: View {
 
     @Binding var text: String
     var onFocus: () -> Void
+    var onSubmitQuery: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -25,7 +26,10 @@ struct MacSearchField: View {
                 .font(.system(size: 12.5))
                 .foregroundStyle(theme.primaryText)
                 .focused($isFocused)
-                .onSubmit(onFocus)
+                .onSubmit {
+                    onSubmitQuery?()
+                    onFocus()
+                }
                 .onChange(of: text) { _, newValue in
                     if !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         onFocus()
@@ -275,10 +279,12 @@ struct MacSidebarView: View {
             Color.clear
                 .frame(height: MacDesignTokens.Layout.sidebarControlRowHeight)
 
-            MacSearchField(text: $searchViewModel.searchText) {
+            MacSearchField(text: $searchViewModel.searchText, onFocus: {
                 appState.selectSearch()
                 searchViewModel.search()
-            }
+            }, onSubmitQuery: {
+                searchViewModel.recordRecentSearch(searchViewModel.searchText)
+            })
             .padding(.horizontal, MacDesignTokens.Layout.sidebarHorizontalPadding)
             .padding(.top, 10)
 

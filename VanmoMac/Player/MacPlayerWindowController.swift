@@ -13,6 +13,7 @@ final class MacPlayerWindowController: NSWindowController, NSWindowDelegate {
     init(
         item: MediaItem,
         startPosition: TimeInterval,
+        promotedViewModel: MacPlayerViewModel? = nil,
         appState: MacAppState,
         libraryViewModel: MacLibraryViewModel,
         connectionsViewModel: MacConnectionsViewModel,
@@ -21,7 +22,11 @@ final class MacPlayerWindowController: NSWindowController, NSWindowDelegate {
     ) {
         self.onWindowClosed = onWindowClosed
 
-        let playerView = MacPlayerView(item: item, startPosition: startPosition)
+        let playerView = MacPlayerView(
+            item: item,
+            startPosition: startPosition,
+            promotedViewModel: promotedViewModel
+        )
             .environmentObject(appState)
             .environmentObject(libraryViewModel)
             .environmentObject(connectionsViewModel)

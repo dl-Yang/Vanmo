@@ -37,11 +37,18 @@ struct MacPlayerNotice: Identifiable, Equatable {
     let message: String?
 }
 
+enum MacPlaybackPresentationMode {
+    case fullScreen
+    case inlinePreview
+}
+
 @MainActor
 final class MacPlayerViewModel: ObservableObject {
     let timeline = MacPlayerTimelineState()
 
     @Published private(set) var isPlaying = false
+    @Published private(set) var isMuted: Bool
+    @Published private(set) var hasRenderedFrame = false
     @Published var volume: Double = 0.7
     @Published private(set) var playbackState: PlaybackState = .idle
     @Published private(set) var audioTracks: [AudioTrackInfo] = []
@@ -56,6 +63,8 @@ final class MacPlayerViewModel: ObservableObject {
     @Published private(set) var isPictureInPicturePossible = false
     @Published private(set) var episodeGroups: [MacPlayerEpisodeSeason] = []
     @Published private(set) var currentEpisodeID: String?
+    @Published private(set) var isLoadingEpisodes = false
+    @Published private(set) var isLoadingMoreEpisodes = false
     @Published var config = PlayerConfig()
     @Published var subtitleStyle = MacSubtitleStylePreferences.load() {
         didSet { MacSubtitleStylePreferences.save(subtitleStyle) }
@@ -103,6 +112,10 @@ final class MacPlayerViewModel: ObservableObject {
 
     private var item: MediaItem
     private let initialStartPosition: TimeInterval
+    private(set) var presentationMode: MacPlaybackPresentationMode
+    private var lastActiveVolume: Double = 0.7
+    private var hasStartedLoadPipeline = false
+    private var didCompleteFullScreenSetup = false
     private var modelContext: ModelContext?
     private var timeObserver: Any?
     private var cancellables = Set<AnyCancellable>()
@@ -157,7 +170,22 @@ final class MacPlayerViewModel: ObservableObject {
     private var qualityHoldOpenedAt: CFAbsoluteTime?
     private var qualityReloadEngineEffect: QualityReloadEngineEffect = .none
     private var qualitySwitchTask: Task<Void, Never>?
+    private var episodeLoadTask: Task<Void, Never>?
+    private var episodeLoadGeneration: UInt64 = 0
+    private let playerEpisodePageSize = 20
+    private var remoteSeasonInfosByNumber: [Int: SeasonInfo] = [:]
+    private var remoteSeasonPaging: [Int: SeasonPagingState] = [:]
+    private var seasonLoadTokens: [Int: UUID] = [:]
+    private var cachedLocalEpisodesForMerge: [MacPlayerEpisode] = []
     private var headerProviderCache: (@Sendable () async -> [String: String])?
+
+    private struct SeasonPagingState {
+        var nextStartIndex: Int = 0
+        var totalCount: Int = 0
+        var hasMore: Bool = false
+        var isLoading: Bool = false
+        var didLoadInitialPage: Bool = false
+    }
     private let nowPlaying = MacNowPlayingController()
     private var lastNowPlayingPublish: CFAbsoluteTime = 0
     private var nowPlayingHeldElapsed: TimeInterval?
@@ -192,6 +220,8 @@ final class MacPlayerViewModel: ObservableObject {
     private static let frameMaxPixelWidth: CGFloat = 1920
 
     var usesVPlayer: Bool { activeEngineKind == .vplayer }
+    var isInlinePreview: Bool { presentationMode == .inlinePreview }
+    var itemForPresentation: MediaItem { item }
     var vplayerInstance: VPlayer? { usesVPlayer ? vplayerEngine?.player : nil }
     var currentMediaItem: MediaItem { item }
     var isLiveStream: Bool { item.isLiveStream }
@@ -208,12 +238,25 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     var canSelectEpisode: Bool {
-        !episodeGroups.isEmpty
+        !episodeGroups.isEmpty || isLoadingEpisodes
     }
 
     var selectedSeasonEpisodes: [MacPlayerEpisode] {
         let season = selectedEpisodeSeason ?? episodeGroups.first?.seasonNumber
         return episodeGroups.first { $0.seasonNumber == season }?.episodes ?? []
+    }
+
+    var hasMoreEpisodesInSelectedSeason: Bool {
+        let season = selectedEpisodeSeason ?? episodeGroups.first?.seasonNumber
+        guard let season, let paging = remoteSeasonPaging[season] else { return false }
+        return paging.didLoadInitialPage && paging.hasMore
+    }
+
+    var selectedSeasonTotalCount: Int {
+        let season = selectedEpisodeSeason ?? episodeGroups.first?.seasonNumber
+        guard let season else { return 0 }
+        let remoteTotal = remoteSeasonPaging[season]?.totalCount ?? 0
+        return max(remoteTotal, selectedSeasonEpisodes.count)
     }
 
     var availableVideoQualities: [PlaybackVideoQuality] {
@@ -223,24 +266,79 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     var previousPlayableEpisode: MacPlayerEpisode? {
-        previousEpisode(before: currentEpisode)
+        guard let current = currentEpisode else { return nil }
+        if remoteSeriesID != nil,
+           let seasonGroup = episodeGroups.first(where: { $0.seasonNumber == current.seasonNumber }) {
+            let sorted = seasonGroup.episodes.sorted(by: episodeSortPredicate)
+            if let idx = sorted.firstIndex(where: { $0.id == current.id }), idx > 0 {
+                return sorted[idx - 1]
+            }
+            // 本季第一集：若上一季尚未加载完整，禁止跨过未加载集数跳到局部缓存集
+            if let sIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }), sIdx > 0 {
+                let prevSeason = episodeGroups[sIdx - 1]
+                let prevPaging = remoteSeasonPaging[prevSeason.seasonNumber]
+                if prevPaging?.didLoadInitialPage != true || prevPaging?.hasMore == true {
+                    return nil
+                }
+            }
+        }
+        return previousEpisode(before: current)
     }
 
     var nextPlayableEpisode: MacPlayerEpisode? {
-        nextEpisode(after: currentEpisode)
+        guard let current = currentEpisode else { return nil }
+        if remoteSeriesID != nil,
+           let seasonGroup = episodeGroups.first(where: { $0.seasonNumber == current.seasonNumber }) {
+            let sorted = seasonGroup.episodes.sorted(by: episodeSortPredicate)
+            if let idx = sorted.firstIndex(where: { $0.id == current.id }), idx + 1 < sorted.count {
+                return sorted[idx + 1]
+            }
+            // 本季已加载列表的最后一集：若本季仍有后续分页，等待翻页而不是跳到下一季
+            if remoteSeasonPaging[current.seasonNumber]?.hasMore == true {
+                return nil
+            }
+            if let sIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }),
+               sIdx + 1 < episodeGroups.count {
+                let nextSeason = episodeGroups[sIdx + 1]
+                if remoteSeasonPaging[nextSeason.seasonNumber]?.didLoadInitialPage != true {
+                    return nil
+                }
+            }
+        }
+        return nextEpisode(after: current)
     }
 
     var canGoPreviousEpisode: Bool {
-        previousPlayableEpisode != nil
+        if previousPlayableEpisode != nil { return true }
+        guard let current = currentEpisode,
+              remoteSeriesID != nil,
+              let seasonIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }),
+              seasonIdx > 0 else {
+            return false
+        }
+        let prevSeason = episodeGroups[seasonIdx - 1]
+        return !prevSeason.episodes.isEmpty
+            || remoteSeasonPaging[prevSeason.seasonNumber]?.didLoadInitialPage == false
     }
 
     var canGoNextEpisode: Bool {
-        nextPlayableEpisode != nil
+        if nextPlayableEpisode != nil { return true }
+        guard let current = currentEpisode, remoteSeriesID != nil else { return false }
+        if remoteSeasonPaging[current.seasonNumber]?.hasMore == true {
+            return true
+        }
+        guard let seasonIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }),
+              seasonIdx + 1 < episodeGroups.count else {
+            return false
+        }
+        let nextSeason = episodeGroups[seasonIdx + 1]
+        return !nextSeason.episodes.isEmpty
+            || remoteSeasonPaging[nextSeason.seasonNumber]?.didLoadInitialPage == false
     }
 
     var canSkipIntro: Bool {
         guard let introWindow, !isLiveStream else { return false }
-        return introWindow.contains(timeline.displayTime)
+        return introWindow.contains(timeline.currentTime)
     }
 
     var hasManualIntroMark: Bool {
@@ -274,12 +372,18 @@ final class MacPlayerViewModel: ObservableObject {
         return avHasRenderedFrame || lastFrameBuffer != nil
     }
 
-    init(item: MediaItem, startPosition: TimeInterval = 0) {
+    init(item: MediaItem, startPosition: TimeInterval = 0, mode: MacPlaybackPresentationMode = .fullScreen) {
         self.item = item
         self.initialStartPosition = startPosition
+        self.presentationMode = mode
+        self.isMuted = (mode == .inlinePreview)
+        self.volume = mode == .inlinePreview ? 0 : 0.7
         self.player = AVPlayer()
         let savedRate = UserDefaults.standard.object(forKey: "playback.defaultRate") as? Double ?? 1.0
         config.playbackRate = PlayerConfig.clampedRate(Float(savedRate))
+        if mode == .inlinePreview {
+            config.scaleMode = .fill
+        }
         player.volume = Float(volume)
         legibleHandler.onSubtitle = { [weak self] text in
             Task { @MainActor in
@@ -294,22 +398,120 @@ final class MacPlayerViewModel: ObservableObject {
     func onAppear(modelContext: ModelContext, connectionsViewModel: MacConnectionsViewModel) async {
         self.modelContext = modelContext
         self.connectionsViewModel = connectionsViewModel
+        if isInlinePreview {
+            promoteToFullScreen()
+        } else if hasPreparedPlayback, !didCompleteFullScreenSetup {
+            completeFullScreenPromotionIfNeeded()
+        }
+        if !hasStartedLoadPipeline {
+            hasStartedLoadPipeline = true
+            do {
+                try await loadAndPlayCurrentItem()
+            } catch is CancellationError {
+                return
+            } catch let error as MacPlayerPlaybackError {
+                guard !didCleanup else { return }
+                alertMessage = error.localizedDescription
+                playbackState = .error(error.localizedDescription)
+                return
+            } catch {
+                guard !didCleanup else { return }
+                VanmoLogger.player.error("[MacPlayerVM] load failed: \(error.localizedDescription)")
+                if activeEngineKind == .vplayer {
+                    alertMessage = MacPlayerPlaybackError.ffmpegLoadFailed(error.localizedDescription).localizedDescription
+                }
+                playbackState = .error(error.localizedDescription)
+                return
+            }
+        }
+        await loadEpisodesIfNeeded(modelContext: modelContext)
+    }
+
+    func startInlinePreview(modelContext: ModelContext, connectionsViewModel: MacConnectionsViewModel) async {
+        self.modelContext = modelContext
+        self.connectionsViewModel = connectionsViewModel
+        hasStartedLoadPipeline = true
         do {
             try await loadAndPlayCurrentItem()
-            await loadEpisodesIfNeeded(modelContext: modelContext)
         } catch is CancellationError {
             return
         } catch let error as MacPlayerPlaybackError {
             guard !didCleanup else { return }
-            alertMessage = error.localizedDescription
+            if isInlinePreview {
+                VanmoLogger.player.info("[MacPlayerVM] inline preview failed silently: \(error.localizedDescription)")
+                stopActiveEngines()
+            } else {
+                alertMessage = error.localizedDescription
+            }
             playbackState = .error(error.localizedDescription)
         } catch {
             guard !didCleanup else { return }
-            VanmoLogger.player.error("[MacPlayerVM] load failed: \(error.localizedDescription)")
-            if activeEngineKind == .vplayer {
-                alertMessage = MacPlayerPlaybackError.ffmpegLoadFailed(error.localizedDescription).localizedDescription
+            if isInlinePreview {
+                VanmoLogger.player.info("[MacPlayerVM] inline preview failed silently: \(error.localizedDescription)")
+                stopActiveEngines()
+            } else {
+                VanmoLogger.player.error("[MacPlayerVM] promoted load failed: \(error.localizedDescription)")
+                if activeEngineKind == .vplayer {
+                    alertMessage = MacPlayerPlaybackError.ffmpegLoadFailed(error.localizedDescription).localizedDescription
+                }
             }
             playbackState = .error(error.localizedDescription)
+        }
+    }
+
+    func stopInlinePreview() {
+        cleanup()
+    }
+
+    func toggleMute() {
+        setMuted(!isMuted)
+    }
+
+    func setMuted(_ muted: Bool) {
+        if muted {
+            if volume > 0.01 {
+                lastActiveVolume = volume
+            }
+            isMuted = true
+            setVolume(0)
+        } else {
+            isMuted = false
+            setVolume(max(lastActiveVolume, 0.2))
+        }
+    }
+
+    func promoteToFullScreen() {
+        guard isInlinePreview else { return }
+        presentationMode = .fullScreen
+        setScaleMode(.fit)
+        setMuted(false)
+        vplayerEngine?.setPictureInPictureAllowed(true)
+        if !usesVPlayer {
+            avPlayerSurfaceRevision &+= 1
+        }
+        if hasPreparedPlayback, !didCompleteFullScreenSetup {
+            completeFullScreenPromotionIfNeeded()
+        }
+    }
+
+    private func completeFullScreenPromotionIfNeeded() {
+        guard !isInlinePreview, hasPreparedPlayback, !didCompleteFullScreenSetup else { return }
+        didCompleteFullScreenSetup = true
+        let generation = mediaGeneration
+        startNowPlaying()
+        preparePlaybackSession()
+        playbackSession?.playbackURLDidChange(activePlaybackURL)
+        let reportPosition = currentTime
+        Task {
+            guard generation == mediaGeneration else { return }
+            await playbackSession?.started(position: reportPosition)
+        }
+        if let originalURL = directPlaybackURL {
+            scheduleExternalSubtitleDiscovery(
+                for: originalURL,
+                embeddedTracks: subtitleTracks.filter(\.isEmbedded),
+                generation: generation
+            )
         }
     }
 
@@ -330,6 +532,9 @@ final class MacPlayerViewModel: ObservableObject {
         noticeDismissTask = nil
         qualitySwitchTask?.cancel()
         qualitySwitchTask = nil
+        episodeLoadTask?.cancel()
+        episodeLoadTask = nil
+        episodeLoadGeneration &+= 1
         qualityReloadID &+= 1
         mediaGeneration &+= 1
         seekRequestGeneration &+= 1
@@ -528,11 +733,18 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     func setVolume(_ value: Double) {
-        volume = min(max(value, 0), 1)
+        let clamped = min(max(value, 0), 1)
+        volume = clamped
+        if clamped > 0.01 {
+            lastActiveVolume = clamped
+            if isMuted {
+                isMuted = false
+            }
+        }
         if usesVPlayer {
-            vplayerEngine?.setVolume(Float(volume))
+            vplayerEngine?.setVolume(Float(clamped))
         } else {
-            player.volume = Float(volume)
+            player.volume = Float(clamped)
         }
     }
 
@@ -723,13 +935,107 @@ final class MacPlayerViewModel: ObservableObject {
     // MARK: - Episodes
 
     func playPreviousEpisode() async {
-        guard let previous = previousPlayableEpisode else { return }
-        await playEpisode(previous)
+        if let previous = previousPlayableEpisode {
+            await playEpisode(previous)
+            return
+        }
+        guard let current = currentEpisode,
+              remoteSeriesID != nil,
+              let seasonIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }),
+              seasonIdx > 0 else {
+            return
+        }
+        let prevSeason = episodeGroups[seasonIdx - 1].seasonNumber
+        let generation = episodeLoadGeneration
+        if remoteSeasonPaging[prevSeason]?.didLoadInitialPage != true {
+            guard await loadSeasonEpisodes(season: prevSeason, reset: true, generation: generation) else {
+                if let fallbackPrev = previousEpisode(before: current) {
+                    await playEpisode(fallbackPrev)
+                }
+                return
+            }
+        }
+        var pagesRemaining = 25
+        while remoteSeasonPaging[prevSeason]?.hasMore == true, pagesRemaining > 0, !didCleanup {
+            let advanced = await loadSeasonEpisodes(season: prevSeason, reset: false, generation: generation)
+            if !advanced { break }
+            pagesRemaining -= 1
+        }
+        if let previous = previousPlayableEpisode ?? previousEpisode(before: current) {
+            await playEpisode(previous)
+        }
     }
 
     func playNextEpisode() async {
-        guard let next = nextPlayableEpisode else { return }
-        await playEpisode(next)
+        if let next = nextPlayableEpisode {
+            await playEpisode(next)
+            return
+        }
+        guard let current = currentEpisode, remoteSeriesID != nil else { return }
+        let generation = episodeLoadGeneration
+        if remoteSeasonPaging[current.seasonNumber]?.hasMore == true {
+            _ = await loadSeasonEpisodes(season: current.seasonNumber, reset: false, generation: generation)
+            if let next = nextPlayableEpisode {
+                await playEpisode(next)
+                return
+            }
+        }
+        if let seasonIdx = episodeGroups.firstIndex(where: { $0.seasonNumber == current.seasonNumber }),
+           seasonIdx + 1 < episodeGroups.count {
+            let nextSeason = episodeGroups[seasonIdx + 1].seasonNumber
+            if remoteSeasonPaging[nextSeason]?.didLoadInitialPage != true {
+                _ = await loadSeasonEpisodes(season: nextSeason, reset: true, generation: generation)
+            }
+            if let next = nextPlayableEpisode ?? nextEpisode(after: current) {
+                await playEpisode(next)
+            }
+        }
+    }
+
+    func selectEpisodeSeason(_ season: Int) {
+        selectedEpisodeSeason = season
+        guard remoteSeriesID != nil else {
+            isLoadingEpisodes = false
+            isLoadingMoreEpisodes = false
+            return
+        }
+        if remoteSeasonPaging[season]?.didLoadInitialPage == true {
+            isLoadingEpisodes = false
+            isLoadingMoreEpisodes = remoteSeasonPaging[season]?.isLoading ?? false
+            return
+        }
+        episodeLoadTask?.cancel()
+        seasonLoadTokens.removeAll()
+        if var stale = remoteSeasonPaging[season] {
+            stale.isLoading = false
+            remoteSeasonPaging[season] = stale
+        }
+        isLoadingEpisodes = true
+        isLoadingMoreEpisodes = false
+
+        let generation = episodeLoadGeneration
+        let shouldEnsureCurrent = (item.seasonNumber == season)
+        episodeLoadTask = Task { [weak self] in
+            await self?.loadSeasonEpisodes(
+                season: season,
+                reset: true,
+                ensureCurrentItemVisible: shouldEnsureCurrent,
+                generation: generation
+            )
+        }
+    }
+
+    func loadMoreEpisodesInSelectedSeason() async {
+        guard let season = selectedEpisodeSeason ?? episodeGroups.first?.seasonNumber,
+              remoteSeriesID != nil,
+              !isLoadingEpisodes,
+              let paging = remoteSeasonPaging[season],
+              paging.didLoadInitialPage,
+              paging.hasMore,
+              !paging.isLoading else {
+            return
+        }
+        _ = await loadSeasonEpisodes(season: season, reset: false, generation: episodeLoadGeneration)
     }
 
     func playEpisode(_ episode: MacPlayerEpisode) async {
@@ -742,6 +1048,7 @@ final class MacPlayerViewModel: ObservableObject {
         didSaveProgress = false
 
         currentEpisodeID = episode.id
+        selectedEpisodeSeason = episode.seasonNumber
         if let mediaItem = episode.mediaItem {
             item = mediaItem
         } else {
@@ -928,30 +1235,35 @@ final class MacPlayerViewModel: ObservableObject {
         let embeddedTracks = await currentEngineSubtitleTracks()
         guard generation == mediaGeneration else { return }
         subtitleTracks = embeddedTracks
-        await applyPreferredSubtitleIfNeeded(generation: generation)
-        guard generation == mediaGeneration else { return }
+        if !isInlinePreview {
+            await applyPreferredSubtitleIfNeeded(generation: generation)
+            guard generation == mediaGeneration else { return }
+        }
 
         startCurrentEnginePlayback()
         notePrefetchPlayheadIfNeeded(time: currentTime, force: true)
         loadChapters()
 
-        preparePlaybackSession()
-        if let failedTranscodeURL {
-            playbackSession?.trackUnsettledTranscode(failedTranscodeURL)
-        }
-        playbackSession?.playbackURLDidChange(activePlaybackURL)
-        let reportPosition = currentTime > 0.1 ? currentTime : (startPosition?.seconds ?? 0)
-        Task {
-            guard generation == mediaGeneration else { return }
-            await playbackSession?.started(position: reportPosition)
-        }
+        if !isInlinePreview {
+            didCompleteFullScreenSetup = true
+            preparePlaybackSession()
+            if let failedTranscodeURL {
+                playbackSession?.trackUnsettledTranscode(failedTranscodeURL)
+            }
+            playbackSession?.playbackURLDidChange(activePlaybackURL)
+            let reportPosition = currentTime > 0.1 ? currentTime : (startPosition?.seconds ?? 0)
+            Task {
+                guard generation == mediaGeneration else { return }
+                await playbackSession?.started(position: reportPosition)
+            }
 
-        startNowPlaying()
-        scheduleExternalSubtitleDiscovery(
-            for: originalURL,
-            embeddedTracks: embeddedTracks,
-            generation: generation
-        )
+            startNowPlaying()
+            scheduleExternalSubtitleDiscovery(
+                for: originalURL,
+                embeddedTracks: embeddedTracks,
+                generation: generation
+            )
+        }
     }
 
     private struct PreparedLoadTarget {
@@ -1127,7 +1439,7 @@ final class MacPlayerViewModel: ObservableObject {
         isPictureInPictureActive = false
         isPictureInPicturePossible = false
 
-        let engine = vplayerEngine ?? MacVPlayerEngine()
+        let engine = vplayerEngine ?? MacVPlayerEngine(pictureInPictureAllowed: !isInlinePreview)
         if vplayerEngine == nil {
             vplayerEngine = engine
             setupVPlayerObservers(for: engine)
@@ -1374,6 +1686,9 @@ final class MacPlayerViewModel: ObservableObject {
                 switch state {
                 case .playing:
                     isPlaying = true
+                    if engine.hasRenderedVideoFrame {
+                        hasRenderedFrame = true
+                    }
                 case .paused, .ended, .error:
                     isPlaying = false
                 case .buffering:
@@ -1460,7 +1775,11 @@ final class MacPlayerViewModel: ObservableObject {
         engine.surfaceSyncPublisher
             .receive(on: RunLoop.main)
             .sink { [weak self] revision in
-                self?.vplayerSurfaceSyncRevision = revision
+                guard let self else { return }
+                self.vplayerSurfaceSyncRevision = revision
+                if self.vplayerEngine?.hasRenderedVideoFrame == true {
+                    self.hasRenderedFrame = true
+                }
             }
             .store(in: &vpCancellables)
 
@@ -1573,6 +1892,8 @@ final class MacPlayerViewModel: ObservableObject {
 
     private func resetPlaybackMetadata() {
         hasPreparedPlayback = false
+        hasRenderedFrame = false
+        didCompleteFullScreenSetup = false
         currentTime = 0
         duration = 0
         playbackTimeOrigin = 0
@@ -1721,6 +2042,7 @@ final class MacPlayerViewModel: ObservableObject {
         }
         lastFrameBuffer = buffer
         avHasRenderedFrame = true
+        hasRenderedFrame = true
     }
 
     private func currentAVFrameImage() -> NSImage? {
@@ -1885,6 +2207,7 @@ final class MacPlayerViewModel: ObservableObject {
                    self.playbackState == .playing,
                    raw > 0.02 {
                     self.avHasRenderedFrame = true
+                    self.hasRenderedFrame = true
                 }
                 if self.clockGateGeneration != self.seekRequestGeneration {
                     guard abs(raw + self.playbackTimeOrigin - self.currentTime) < 1.5 else { return }
@@ -1944,6 +2267,7 @@ final class MacPlayerViewModel: ObservableObject {
     private func handlePlaybackEnded() {
         playbackState = .ended
         isPlaying = false
+        guard !isInlinePreview else { return }
         publishNowPlaying(force: true)
         saveProgress()
 
@@ -1957,10 +2281,10 @@ final class MacPlayerViewModel: ObservableObject {
         }
 
         let autoPlayNext = UserDefaults.standard.object(forKey: "playback.autoPlay") as? Bool ?? true
-        guard autoPlayNext, let next = nextEpisode(after: currentEpisode) else { return }
+        guard autoPlayNext, canGoNextEpisode else { return }
 
         Task {
-            await playEpisode(next)
+            await playNextEpisode()
         }
     }
 
@@ -2553,6 +2877,7 @@ final class MacPlayerViewModel: ObservableObject {
     // MARK: - Now Playing
 
     private func startNowPlaying() {
+        guard !isInlinePreview else { return }
         nowPlaying.onPlay = { [weak self] in
             guard let self, self.playbackState != .playing else { return }
             self.togglePlayPause()
@@ -2603,6 +2928,7 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func publishNowPlaying(force: Bool) {
+        guard !isInlinePreview else { return }
         let now = CFAbsoluteTimeGetCurrent()
         if !force, now - lastNowPlayingPublish < 1 { return }
         lastNowPlayingPublish = now
@@ -3141,24 +3467,347 @@ final class MacPlayerViewModel: ObservableObject {
 
     // MARK: - Episodes Loading
 
+    private var remoteSeriesID: String? {
+        item.seriesId ?? (item.mediaType == .tvShow ? item.serverId : nil)
+    }
+
     private func loadEpisodesIfNeeded(modelContext: ModelContext?) async {
         guard isEpisodeSelectableItem else {
+            episodeLoadGeneration &+= 1
+            episodeLoadTask?.cancel()
+            episodeLoadTask = nil
             episodeGroups = []
+            remoteSeasonInfosByNumber = [:]
+            remoteSeasonPaging = [:]
+            cachedLocalEpisodesForMerge = []
             selectedEpisodeSeason = nil
             currentEpisodeID = nil
+            isLoadingEpisodes = false
+            isLoadingMoreEpisodes = false
             nowPlaying.updateTrackNavigation(canGoPrevious: false, canGoNext: false)
             return
         }
 
-        var episodes = loadLocalEpisodes(modelContext: modelContext)
-        if episodes.count <= 1 {
-            episodes = await loadRemoteEpisodes()
+        episodeLoadGeneration &+= 1
+        let generation = episodeLoadGeneration
+        episodeLoadTask?.cancel()
+        episodeLoadTask = nil
+        remoteSeasonInfosByNumber = [:]
+        remoteSeasonPaging = [:]
+
+        let localEpisodes = loadLocalEpisodes(modelContext: modelContext)
+        cachedLocalEpisodesForMerge = localEpisodes
+        if !localEpisodes.isEmpty {
+            episodeGroups = groupedEpisodes(from: localEpisodes)
+            selectedEpisodeSeason = item.seasonNumber ?? episodeGroups.first?.seasonNumber
+            currentEpisodeID = localEpisodes.first { matchesCurrentItem($0) }?.id
+            nowPlaying.updateTrackNavigation(canGoPrevious: canGoPreviousEpisode, canGoNext: canGoNextEpisode)
         }
 
-        episodeGroups = groupedEpisodes(from: episodes)
-        selectedEpisodeSeason = item.seasonNumber ?? episodeGroups.first?.seasonNumber
-        currentEpisodeID = episodes.first { matchesCurrentItem($0) }?.id
-        nowPlaying.updateTrackNavigation(canGoPrevious: canGoPreviousEpisode, canGoNext: canGoNextEpisode)
+        guard let seriesId = remoteSeriesID else {
+            isLoadingEpisodes = false
+            isLoadingMoreEpisodes = false
+            return
+        }
+
+        isLoadingEpisodes = true
+        let seasons = await fetchRemoteSeasons(seriesId: seriesId)
+        guard generation == episodeLoadGeneration, !didCleanup else { return }
+
+        if !seasons.isEmpty {
+            for seasonInfo in seasons {
+                remoteSeasonInfosByNumber[seasonInfo.seasonNumber] = seasonInfo
+                remoteSeasonPaging[seasonInfo.seasonNumber] = SeasonPagingState(
+                    nextStartIndex: 0,
+                    totalCount: 0,
+                    hasMore: true,
+                    isLoading: false,
+                    didLoadInitialPage: false
+                )
+            }
+
+            let preferredSeason: Int? = {
+                if let itemSeason = item.seasonNumber,
+                   seasons.contains(where: { $0.seasonNumber == itemSeason }) {
+                    return itemSeason
+                }
+                return seasons.first?.seasonNumber
+            }()
+
+            let localBySeason = Dictionary(grouping: localEpisodes, by: \.seasonNumber)
+            episodeGroups = seasons.map { seasonInfo in
+                // 仅在当前初始季保留本地占位，未加载季先保持空列表，避免跨季上/下一集命中局部缓存而跳过远端剧集
+                let initialEpisodes = seasonInfo.seasonNumber == preferredSeason
+                    ? (localBySeason[seasonInfo.seasonNumber] ?? []).sorted(by: episodeSortPredicate)
+                    : []
+                return MacPlayerEpisodeSeason(seasonNumber: seasonInfo.seasonNumber, episodes: initialEpisodes)
+            }
+
+            selectedEpisodeSeason = preferredSeason
+            nowPlaying.updateTrackNavigation(canGoPrevious: canGoPreviousEpisode, canGoNext: canGoNextEpisode)
+
+            if let targetSeason = preferredSeason {
+                _ = await loadSeasonEpisodes(
+                    season: targetSeason,
+                    reset: true,
+                    ensureCurrentItemVisible: true,
+                    generation: generation
+                )
+            } else {
+                isLoadingEpisodes = false
+            }
+            return
+        }
+
+        let remoteAll = await loadRemoteEpisodesFallback(seriesId: seriesId)
+        guard generation == episodeLoadGeneration, !didCleanup else { return }
+        isLoadingEpisodes = false
+        isLoadingMoreEpisodes = false
+
+        if !remoteAll.isEmpty {
+            let merged = remoteAll.map { mergeLocalEpisode(into: $0, localEpisodes: localEpisodes) }
+            episodeGroups = groupedEpisodes(from: merged)
+            for group in episodeGroups {
+                remoteSeasonPaging[group.seasonNumber] = SeasonPagingState(
+                    nextStartIndex: group.episodes.count,
+                    totalCount: group.episodes.count,
+                    hasMore: false,
+                    isLoading: false,
+                    didLoadInitialPage: true
+                )
+            }
+            selectedEpisodeSeason = item.seasonNumber ?? episodeGroups.first?.seasonNumber
+            currentEpisodeID = merged.first { matchesCurrentItem($0) }?.id
+            nowPlaying.updateTrackNavigation(canGoPrevious: canGoPreviousEpisode, canGoNext: canGoNextEpisode)
+        }
+    }
+
+    @discardableResult
+    private func loadSeasonEpisodes(
+        season: Int,
+        reset: Bool,
+        ensureCurrentItemVisible: Bool = false,
+        generation: UInt64
+    ) async -> Bool {
+        guard let seriesId = remoteSeriesID,
+              generation == episodeLoadGeneration,
+              !didCleanup,
+              !Task.isCancelled else {
+            return false
+        }
+
+        var paging = remoteSeasonPaging[season] ?? SeasonPagingState(hasMore: true)
+        if reset {
+            if paging.isLoading && seasonLoadTokens[season] != nil { return false }
+            paging = SeasonPagingState(
+                nextStartIndex: 0,
+                totalCount: 0,
+                hasMore: true,
+                isLoading: true,
+                didLoadInitialPage: false
+            )
+            remoteSeasonPaging[season] = paging
+            if selectedEpisodeSeason == season {
+                isLoadingEpisodes = true
+                isLoadingMoreEpisodes = false
+            }
+        } else {
+            guard paging.didLoadInitialPage, paging.hasMore, !paging.isLoading else { return false }
+            paging.isLoading = true
+            remoteSeasonPaging[season] = paging
+            if selectedEpisodeSeason == season {
+                isLoadingMoreEpisodes = true
+            }
+        }
+
+        let loadToken = UUID()
+        seasonLoadTokens[season] = loadToken
+
+        defer {
+            if generation == episodeLoadGeneration, seasonLoadTokens[season] == loadToken {
+                seasonLoadTokens.removeValue(forKey: season)
+                if var latest = remoteSeasonPaging[season] {
+                    latest.isLoading = false
+                    remoteSeasonPaging[season] = latest
+                }
+                if selectedEpisodeSeason == season {
+                    isLoadingEpisodes = false
+                    isLoadingMoreEpisodes = false
+                }
+            }
+        }
+
+        var startIndex = reset ? 0 : paging.nextStartIndex
+        var pagesFetched = 0
+        var matchedCurrentInSeason = false
+        let maxAutoPagesForCurrentItem = ensureCurrentItemVisible ? 15 : 1
+
+        do {
+            while pagesFetched < maxAutoPagesForCurrentItem {
+                try Task.checkCancellation()
+                let page = try await fetchRemoteEpisodesPage(
+                    seriesId: seriesId,
+                    season: season,
+                    startIndex: startIndex,
+                    pageSize: playerEpisodePageSize
+                )
+                guard generation == episodeLoadGeneration,
+                      seasonLoadTokens[season] == loadToken,
+                      !didCleanup,
+                      !Task.isCancelled else {
+                    return false
+                }
+
+                let mapped = page.items.map {
+                    mergeLocalEpisode(
+                        into: MacPlayerEpisode(episodeInfo: $0, showTitle: item.showTitle ?? item.title),
+                        localEpisodes: cachedLocalEpisodesForMerge
+                    )
+                }
+
+                let isInitialReplace = reset && pagesFetched == 0
+                mergeSeasonEpisodes(
+                    mapped,
+                    intoSeason: season,
+                    replaceExisting: isInitialReplace
+                )
+                if isInitialReplace,
+                   let currentID = currentEpisodeID,
+                   !episodeGroups.flatMap(\.episodes).contains(where: { $0.id == currentID }) {
+                    currentEpisodeID = nil
+                }
+
+                let consumed = max(page.rawItemCount, page.items.count)
+                startIndex += consumed
+                let totalCount = max(page.totalRecordCount, startIndex)
+                let hasMore = consumed >= playerEpisodePageSize && startIndex < page.totalRecordCount
+
+                remoteSeasonPaging[season] = SeasonPagingState(
+                    nextStartIndex: startIndex,
+                    totalCount: totalCount,
+                    hasMore: hasMore,
+                    isLoading: true,
+                    didLoadInitialPage: true
+                )
+
+                if let currentMatch = episodeGroups
+                    .first(where: { $0.seasonNumber == season })?
+                    .episodes
+                    .first(where: { matchesCurrentItem($0) }) {
+                    currentEpisodeID = currentMatch.id
+                    matchedCurrentInSeason = true
+                }
+                nowPlaying.updateTrackNavigation(canGoPrevious: canGoPreviousEpisode, canGoNext: canGoNextEpisode)
+
+                pagesFetched += 1
+
+                if !ensureCurrentItemVisible || !hasMore {
+                    break
+                }
+                if matchedCurrentInSeason {
+                    break
+                }
+                if item.seasonNumber != season {
+                    break
+                }
+                if let targetEpNum = item.episodeNumber,
+                   let maxLoaded = episodeGroups.first(where: { $0.seasonNumber == season })?.episodes.map(\.episodeNumber).max(),
+                   maxLoaded >= targetEpNum {
+                    break
+                }
+            }
+            return pagesFetched > 0
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard generation == episodeLoadGeneration,
+                  seasonLoadTokens[season] == loadToken,
+                  !Task.isCancelled else {
+                return false
+            }
+            VanmoLogger.player.error("[MacPlayerVM] season=\(season) episode page failed: \(error.localizedDescription)")
+            if reset, remoteSeasonPaging[season]?.didLoadInitialPage != true {
+                let fallback = cachedLocalEpisodesForMerge
+                    .filter { $0.seasonNumber == season }
+                    .sorted(by: episodeSortPredicate)
+                if !fallback.isEmpty {
+                    mergeSeasonEpisodes(fallback, intoSeason: season, replaceExisting: true)
+                    if let currentMatch = fallback.first(where: { matchesCurrentItem($0) }) {
+                        currentEpisodeID = currentMatch.id
+                    }
+                }
+            }
+            return false
+        }
+    }
+
+    private func mergeSeasonEpisodes(
+        _ newEpisodes: [MacPlayerEpisode],
+        intoSeason season: Int,
+        replaceExisting: Bool
+    ) {
+        var updatedGroups = episodeGroups
+        let existingIndex = updatedGroups.firstIndex(where: { $0.seasonNumber == season })
+        var mergedList = replaceExisting ? [] : (existingIndex.map { updatedGroups[$0].episodes } ?? [])
+
+        var seenKeys = Set(mergedList.map { episodeDedupeKey(for: $0) })
+        for episode in newEpisodes {
+            let key = episodeDedupeKey(for: episode)
+            if seenKeys.insert(key).inserted {
+                mergedList.append(episode)
+            } else if let idx = mergedList.firstIndex(where: { episodeDedupeKey(for: $0) == key }) {
+                mergedList[idx] = episode
+            }
+        }
+        mergedList.sort(by: episodeSortPredicate)
+
+        let updatedSeason = MacPlayerEpisodeSeason(seasonNumber: season, episodes: mergedList)
+        if let existingIndex {
+            updatedGroups[existingIndex] = updatedSeason
+        } else {
+            updatedGroups.append(updatedSeason)
+            updatedGroups.sort { $0.seasonNumber < $1.seasonNumber }
+        }
+        episodeGroups = updatedGroups
+    }
+
+    private func episodeDedupeKey(for episode: MacPlayerEpisode) -> String {
+        if let serverId = episode.serverId, !serverId.isEmpty {
+            return "srv:\(serverId)"
+        }
+        return "se:\(episode.seasonNumber)-\(episode.episodeNumber)-\(episode.fileURL.absoluteString)"
+    }
+
+    private func mergeLocalEpisode(
+        into remote: MacPlayerEpisode,
+        localEpisodes: [MacPlayerEpisode]
+    ) -> MacPlayerEpisode {
+        guard let local = localEpisodes.first(where: { candidate in
+            if let remoteId = remote.serverId, !remoteId.isEmpty, candidate.serverId == remoteId {
+                return true
+            }
+            if candidate.seasonNumber == remote.seasonNumber,
+               candidate.episodeNumber == remote.episodeNumber {
+                return true
+            }
+            return candidate.fileURL == remote.fileURL
+        }) else {
+            return remote
+        }
+
+        let preferredURL = local.fileURL.isFileURL ? local.fileURL : remote.fileURL
+        let preferredDuration = remote.duration > 0 ? remote.duration : local.duration
+        return MacPlayerEpisode(
+            id: remote.id,
+            title: remote.title.isEmpty ? local.title : remote.title,
+            showTitle: remote.showTitle ?? local.showTitle,
+            seasonNumber: remote.seasonNumber,
+            episodeNumber: remote.episodeNumber,
+            duration: preferredDuration,
+            fileURL: preferredURL,
+            serverId: remote.serverId ?? local.serverId,
+            mediaItem: local.fileURL.isFileURL ? local.mediaItem : nil
+        )
     }
 
     private var isEpisodeSelectableItem: Bool {
@@ -3192,11 +3841,84 @@ final class MacPlayerViewModel: ObservableObject {
         }
     }
 
-    private func loadRemoteEpisodes() async -> [MacPlayerEpisode] {
-        guard let seriesId = item.seriesId ?? (item.mediaType == .tvShow ? item.serverId : nil) else {
+    private func fetchRemoteSeasons(seriesId: String) async -> [SeasonInfo] {
+        do {
+            if let snapshot = try? MediaServerConnectionResolver.snapshot(for: item, in: modelContext) {
+                if snapshot.type == .plex {
+                    return try await PlexEpisodeFetcher.fetchSeasons(
+                        seriesRatingKey: seriesId,
+                        connection: snapshot
+                    )
+                }
+                return try await EmbyEpisodeFetcher.fetchSeasons(
+                    seriesId: seriesId,
+                    connection: snapshot
+                )
+            }
+            if isPlexEpisodeSource {
+                return try await PlexEpisodeFetcher.fetchSeasons(seriesRatingKey: seriesId)
+            }
+            return try await EmbyEpisodeFetcher.fetchSeasons(seriesId: seriesId)
+        } catch {
             return []
         }
+    }
 
+    private func fetchRemoteEpisodesPage(
+        seriesId: String,
+        season: Int,
+        startIndex: Int,
+        pageSize: Int
+    ) async throws -> EpisodePage {
+        let snapshot = try? MediaServerConnectionResolver.snapshot(for: item, in: modelContext)
+
+        if snapshot?.type == .plex || (snapshot == nil && isPlexEpisodeSource) {
+            if let seasonKey = remoteSeasonInfosByNumber[season]?.serverId {
+                if let snapshot {
+                    return try await PlexEpisodeFetcher.fetchEpisodesPage(
+                        seasonRatingKey: seasonKey,
+                        seasonNumber: season,
+                        startIndex: startIndex,
+                        pageSize: pageSize,
+                        connection: snapshot
+                    )
+                }
+                return try await PlexEpisodeFetcher.fetchEpisodesPage(
+                    seasonRatingKey: seasonKey,
+                    seasonNumber: season,
+                    startIndex: startIndex,
+                    pageSize: pageSize
+                )
+            }
+            let all: [EpisodeInfo]
+            if let snapshot {
+                all = try await PlexEpisodeFetcher.fetchEpisodes(seriesRatingKey: seriesId, connection: snapshot)
+            } else {
+                all = try await PlexEpisodeFetcher.fetchEpisodes(seriesRatingKey: seriesId)
+            }
+            let filtered = all.filter { $0.seasonNumber == season }.sorted { $0.episodeNumber < $1.episodeNumber }
+            let slice = Array(filtered.dropFirst(startIndex).prefix(pageSize))
+            return EpisodePage(items: slice, totalRecordCount: filtered.count, rawItemCount: slice.count)
+        }
+
+        if let snapshot {
+            return try await EmbyEpisodeFetcher.fetchEpisodesPage(
+                seriesId: seriesId,
+                season: season,
+                startIndex: startIndex,
+                pageSize: pageSize,
+                connection: snapshot
+            )
+        }
+        return try await EmbyEpisodeFetcher.fetchEpisodesPage(
+            seriesId: seriesId,
+            season: season,
+            startIndex: startIndex,
+            pageSize: pageSize
+        )
+    }
+
+    private func loadRemoteEpisodesFallback(seriesId: String) async -> [MacPlayerEpisode] {
         do {
             let episodes: [EpisodeInfo]
             if let snapshot = try? MediaServerConnectionResolver.snapshot(for: item, in: modelContext) {
@@ -3258,9 +3980,21 @@ final class MacPlayerViewModel: ObservableObject {
         if let mediaItem = episode.mediaItem, mediaItem.id == item.id {
             return true
         }
-        return episode.fileURL == item.fileURL
+        if let itemServerId = item.serverId, !itemServerId.isEmpty, episode.serverId == itemServerId {
+            return true
+        }
+        if episode.fileURL == item.fileURL
             && episode.seasonNumber == item.seasonNumber
-            && episode.episodeNumber == item.episodeNumber
+            && episode.episodeNumber == item.episodeNumber {
+            return true
+        }
+        if let itemSeason = item.seasonNumber,
+           let itemEpisode = item.episodeNumber,
+           episode.seasonNumber == itemSeason,
+           episode.episodeNumber == itemEpisode {
+            return true
+        }
+        return false
     }
 
     private func normalizedShowTitle(for item: MediaItem) -> String? {
@@ -3289,7 +4023,7 @@ final class MacPlayerViewModel: ObservableObject {
     // MARK: - Progress
 
     private func saveProgress() {
-        guard !didSaveProgress, !item.isLiveStream, !item.isDeleted else { return }
+        guard !isInlinePreview, !didSaveProgress, !item.isLiveStream, !item.isDeleted else { return }
         guard let result = PlaybackProgressPersistence.persistProgress(
             for: item,
             position: currentTime,
@@ -3317,7 +4051,7 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     private func reportPlaybackTimeUpdate(at time: TimeInterval) {
-        guard playbackSession?.isEnabled == true else { return }
+        guard !isInlinePreview, playbackSession?.isEnabled == true else { return }
         let isPaused = playbackState == .paused
         Task {
             await playbackSession?.progress(
@@ -3664,6 +4398,28 @@ struct MacPlayerEpisode: Identifiable, Equatable {
     let fileURL: URL
     let serverId: String?
     let mediaItem: MediaItem?
+
+    init(
+        id: String,
+        title: String,
+        showTitle: String?,
+        seasonNumber: Int,
+        episodeNumber: Int,
+        duration: TimeInterval,
+        fileURL: URL,
+        serverId: String?,
+        mediaItem: MediaItem?
+    ) {
+        self.id = id
+        self.title = title
+        self.showTitle = showTitle
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.duration = duration
+        self.fileURL = fileURL
+        self.serverId = serverId
+        self.mediaItem = mediaItem
+    }
 
     init(mediaItem: MediaItem) {
         let seasonNumber = mediaItem.seasonNumber ?? 0

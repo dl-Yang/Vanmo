@@ -980,6 +980,13 @@ fileprivate enum EmbyItemMapper {
             backdrops.enumerated().compactMap { index, tag in
                 URL(string: "\(base)/\(prefix)Items/\(item.id)/Images/Backdrop/\(index)?tag=\(tag)&maxWidth=1920&quality=80&api_key=\(token)")
             }
+        } else if let parentBackdrops = item.parentBackdropImageTags,
+                  !parentBackdrops.isEmpty,
+                  let parentId = (item.parentBackdropItemId?.isEmpty == false ? item.parentBackdropItemId : nil) ?? item.seriesId,
+                  !parentId.isEmpty {
+            parentBackdrops.enumerated().compactMap { index, tag in
+                URL(string: "\(base)/\(prefix)Items/\(parentId)/Images/Backdrop/\(index)?tag=\(tag)&maxWidth=1920&quality=80&api_key=\(token)")
+            }
         } else {
             []
         }
@@ -1442,6 +1449,8 @@ private struct EmbyMediaDetail: Decodable, Sendable {
     let providerIds: [String: String]?
     let imageTags: EmbyImageTags?
     let backdropImageTags: [String]?
+    let parentBackdropItemId: String?
+    let parentBackdropImageTags: [String]?
     let productionLocations: [String]?
 
     let seriesName: String?
@@ -1470,6 +1479,8 @@ private struct EmbyMediaDetail: Decodable, Sendable {
         case providerIds = "ProviderIds"
         case imageTags = "ImageTags"
         case backdropImageTags = "BackdropImageTags"
+        case parentBackdropItemId = "ParentBackdropItemId"
+        case parentBackdropImageTags = "ParentBackdropImageTags"
         case productionLocations = "ProductionLocations"
         case seriesName = "SeriesName"
         case seriesId = "SeriesId"
@@ -2203,10 +2214,12 @@ public struct EpisodeInfo: Identifiable, Sendable {
 public struct EpisodePage: Sendable {
     public let items: [EpisodeInfo]
     public let totalRecordCount: Int
+    public let rawItemCount: Int
 
-    public init(items: [EpisodeInfo], totalRecordCount: Int) {
+    public init(items: [EpisodeInfo], totalRecordCount: Int, rawItemCount: Int? = nil) {
         self.items = items
         self.totalRecordCount = totalRecordCount
+        self.rawItemCount = rawItemCount ?? items.count
     }
 }
 
@@ -2246,8 +2259,9 @@ public enum EmbyEpisodeFetcher {
                 context: context
             )
             all.append(contentsOf: page.items)
-            startIndex += page.items.count
-            if page.items.isEmpty || startIndex >= page.totalRecordCount {
+            let consumed = max(page.rawItemCount, page.items.count)
+            startIndex += consumed
+            if consumed == 0 || startIndex >= page.totalRecordCount {
                 break
             }
         }
@@ -2392,10 +2406,14 @@ public enum EmbyEpisodeFetcher {
         let items = result.items.compactMap { mapEpisode($0, context: context) }
 
         VanmoLogger.network.info(
-            "[MediaServer] Fetched \(items.count) episodes (total=\(result.totalRecordCount)) series=\(seriesId) season=\(seasonLabel)"
+            "[MediaServer] Fetched \(items.count) episodes (raw=\(result.items.count), total=\(result.totalRecordCount)) series=\(seriesId) season=\(seasonLabel)"
         )
 
-        return EpisodePage(items: items, totalRecordCount: result.totalRecordCount)
+        return EpisodePage(
+            items: items,
+            totalRecordCount: result.totalRecordCount,
+            rawItemCount: result.items.count
+        )
     }
 
     private static func mapEpisode(_ item: EmbyMediaDetail, context: EmbySessionContext) -> EpisodeInfo? {

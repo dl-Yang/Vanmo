@@ -33,4 +33,24 @@ final class EmbyListingTests: XCTestCase {
             .other
         )
     }
+
+    func testEpisodePageTracksRawItemCountSeparatelyFromMappedItems() {
+        let ep = EpisodeInfo(
+            id: "ep1",
+            title: "Pilot",
+            seasonNumber: 1,
+            episodeNumber: 1,
+            duration: 1800,
+            overview: nil,
+            streamURL: URL(string: "https://emby.local/Videos/ep1/stream")!,
+            backdropURL: nil
+        )
+        let pageWithDroppedSpecial = EpisodePage(items: [ep], totalRecordCount: 40, rawItemCount: 20)
+        XCTAssertEqual(pageWithDroppedSpecial.items.count, 1)
+        XCTAssertEqual(pageWithDroppedSpecial.rawItemCount, 20)
+        XCTAssertEqual(pageWithDroppedSpecial.totalRecordCount, 40)
+
+        let defaultPage = EpisodePage(items: [ep], totalRecordCount: 1)
+        XCTAssertEqual(defaultPage.rawItemCount, 1)
+    }
 }

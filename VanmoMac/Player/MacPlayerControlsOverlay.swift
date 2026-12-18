@@ -6,6 +6,7 @@ import VanmoCore
 
 struct MacPlayerControlsOverlay: View {
     @ObservedObject var viewModel: MacPlayerViewModel
+    @ObservedObject var chromeController: MacPlayerChromeController
     let item: MediaItem?
     let title: String
     let showsLoadingChrome: Bool
@@ -28,6 +29,7 @@ struct MacPlayerControlsOverlay: View {
 
             VStack(spacing: 0) {
                 topFloatingHeader
+                    .onHover { chromeController.setControlRegionHovered("header", hovered: $0) }
                     .padding(.horizontal, 24)
                     .padding(.top, 18)
 
@@ -39,8 +41,10 @@ struct MacPlayerControlsOverlay: View {
                         timeline: viewModel.timeline,
                         isSuppressedByScrub: isHoveringTimeline || isDraggingTimeline || showChaptersPopover
                     )
+                    .onHover { chromeController.setControlRegionHovered("skipIntro", hovered: $0) }
 
                     bottomCinemaDeckContainer
+                        .onHover { chromeController.setControlRegionHovered("deck", hovered: $0) }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 22)
@@ -51,6 +55,7 @@ struct MacPlayerControlsOverlay: View {
                     MacPlayerTrackDrawer(viewModel: viewModel, activeTab: $activeDrawerTab)
                         .contentShape(Rectangle())
                         .onTapGesture {}
+                        .onHover { chromeController.setControlRegionHovered("drawer", hovered: $0) }
                         .padding(.top, 68)
                         .padding(.trailing, 24)
                     Spacer()
@@ -69,24 +74,49 @@ struct MacPlayerControlsOverlay: View {
                     )
                     .contentShape(Rectangle())
                     .onTapGesture {}
+                    .onHover { chromeController.setControlRegionHovered("chapters", hovered: $0) }
                     .padding(.trailing, 24)
                     .padding(.bottom, 124)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
             }
-
-            if let notice = viewModel.playerNotice {
-                VStack {
-                    MacPlayerNoticeBanner(notice: notice) {
-                        viewModel.playerNotice = nil
-                    }
-                    .padding(.top, 68)
-                    Spacer()
-                }
-                .transition(.opacity)
-                .allowsHitTesting(true)
+        }
+        .onChange(of: isHoveringTimeline) { _, hovering in
+            chromeController.setHoveringTimeline(hovering)
+        }
+        .onChange(of: isDraggingTimeline) { _, dragging in
+            chromeController.setDraggingTimeline(dragging)
+        }
+        .onChange(of: activeDrawerTab != nil || showChaptersPopover) { _, open in
+            chromeController.setDrawerOrPopoverOpen(open)
+        }
+        .onChange(of: activeDrawerTab) { _, tab in
+            if tab == nil {
+                chromeController.setControlRegionHovered("drawer", hovered: false)
             }
+        }
+        .onChange(of: showChaptersPopover) { _, shown in
+            if !shown {
+                chromeController.setControlRegionHovered("chapters", hovered: false)
+            }
+        }
+        .onChange(of: chromeController.controlsVisible) { _, visible in
+            if !visible {
+                isHoveringTimeline = false
+                isDraggingTimeline = false
+                viewModel.clearScrubPreview()
+                activeDrawerTab = nil
+                showChaptersPopover = false
+            }
+        }
+        .onDisappear {
+            isHoveringTimeline = false
+            isDraggingTimeline = false
+            activeDrawerTab = nil
+            showChaptersPopover = false
+            viewModel.clearScrubPreview()
+            chromeController.clearTransientInteractions()
         }
     }
 
@@ -242,7 +272,9 @@ struct MacPlayerControlsOverlay: View {
             if !viewModel.isLiveStream {
                 MacPlayerScrubberTimelineView(
                     viewModel: viewModel,
+                    chromeController: chromeController,
                     timeline: viewModel.timeline,
+                    controlsVisible: chromeController.controlsVisible,
                     isHoveringTimeline: $isHoveringTimeline,
                     isDraggingTimeline: $isDraggingTimeline
                 )
@@ -410,7 +442,11 @@ struct MacPlayerControlsOverlay: View {
             MacAirPlayRouteButton(
                 player: viewModel.usesVPlayer ? nil : (viewModel.supportsVideoAirPlay ? viewModel.player : nil),
                 onWillPresentRoutes: {
+                    chromeController.setAirPlayRoutePickerOpen(true)
                     viewModel.notifyAirPlayRoutesOpeningIfNeeded()
+                },
+                onDidEndPresentingRoutes: {
+                    chromeController.setAirPlayRoutePickerOpen(false)
                 }
             )
             .frame(width: 24, height: 24)
@@ -545,7 +581,14 @@ struct MacPlayerControlsOverlay: View {
                             viewModel.setVolume(value.location.x / width)
                         }
                 )
-                .macBlocksWindowDrag()
+                .onHover { hovering in
+                    chromeController.setWindowDragBlocked(hovering && chromeController.controlsVisible, region: "volume")
+                }
+                .onChange(of: chromeController.controlsVisible) { _, visible in
+                    if !visible {
+                        chromeController.setWindowDragBlocked(false, region: "volume")
+                    }
+                }
             }
             .frame(width: 72, height: 18)
         }
@@ -590,19 +633,25 @@ struct MacPlayerControlsOverlay: View {
 
 private struct MacPlayerScrubberTimelineView: View {
     let viewModel: MacPlayerViewModel
+    @ObservedObject var chromeController: MacPlayerChromeController
     @ObservedObject var timeline: MacPlayerTimelineState
+    let controlsVisible: Bool
     @Binding var isHoveringTimeline: Bool
     @Binding var isDraggingTimeline: Bool
+
+    @State private var dragFraction: Double = 0
+    @State private var pendingSeekFraction: Double?
+    @State private var settleSeekTask: Task<Void, Never>?
+    @GestureState private var isGestureActive = false
+
+    private var playedFraction: Double {
+        let raw = isDraggingTimeline ? dragFraction : (pendingSeekFraction ?? timeline.progress)
+        return min(max(raw, 0), 1)
+    }
 
     var body: some View {
         GeometryReader { proxy in
             let width = max(proxy.size.width, 1)
-            let playedFraction: Double = {
-                if let previewTime = timeline.scrubPreviewTime, timeline.duration > 0 {
-                    return min(max(previewTime / timeline.duration, 0), 1)
-                }
-                return timeline.progress
-            }()
             let thumbX = width * playedFraction
 
             ZStack(alignment: .leading) {
@@ -625,15 +674,17 @@ private struct MacPlayerScrubberTimelineView: View {
             .frame(height: 14)
             .contentShape(Rectangle())
             .onContinuousHover { phase in
-                guard timeline.duration > 0 else { return }
                 switch phase {
                 case .active(let location):
+                    guard controlsVisible, timeline.duration > 0 else { return }
                     isHoveringTimeline = true
+                    chromeController.setWindowDragBlocked(true, region: "timeline")
                     if !isDraggingTimeline {
                         viewModel.updateScrub(to: location.x / width)
                     }
                 case .ended:
                     isHoveringTimeline = false
+                    chromeController.setWindowDragBlocked(false, region: "timeline")
                     if !isDraggingTimeline {
                         viewModel.clearScrubPreview()
                     }
@@ -641,26 +692,91 @@ private struct MacPlayerScrubberTimelineView: View {
             }
             .gesture(
                 DragGesture(minimumDistance: 0)
+                    .updating($isGestureActive) { _, state, _ in
+                        state = true
+                    }
                     .onChanged { value in
+                        guard controlsVisible, timeline.duration > 0 else { return }
+                        settleSeekTask?.cancel()
+                        pendingSeekFraction = nil
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        dragFraction = fraction
                         isDraggingTimeline = true
-                        viewModel.updateScrub(to: value.location.x / width)
+                        chromeController.setWindowDragBlocked(true, region: "timelineDrag")
+                        viewModel.updateScrub(to: fraction)
                     }
                     .onEnded { value in
+                        chromeController.setWindowDragBlocked(false, region: "timelineDrag")
+                        guard timeline.duration > 0 else {
+                            isDraggingTimeline = false
+                            viewModel.clearScrubPreview()
+                            return
+                        }
+                        let fraction = min(max(value.location.x / width, 0), 1)
+                        dragFraction = fraction
+                        pendingSeekFraction = fraction
                         isDraggingTimeline = false
-                        viewModel.commitScrub(to: value.location.x / width)
+                        viewModel.commitScrub(to: fraction)
+                        settleSeekTask?.cancel()
+                        settleSeekTask = Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(450))
+                            guard !Task.isCancelled else { return }
+                            pendingSeekFraction = nil
+                        }
                     }
             )
-            .macBlocksWindowDrag()
             .overlay(alignment: .topLeading) {
-                if let previewTime = timeline.scrubPreviewTime, (isHoveringTimeline || isDraggingTimeline) {
+                if let previewTime = timeline.scrubPreviewTime,
+                   timeline.duration > 0,
+                   (isHoveringTimeline || isDraggingTimeline) {
+                    let previewFraction = min(max(previewTime / timeline.duration, 0), 1)
+                    let previewX = width * previewFraction
                     let cardWidth: CGFloat = 164
-                    let clampedX = min(max(thumbX - cardWidth / 2, 0), max(0, width - cardWidth))
+                    let clampedX = min(max(previewX - cardWidth / 2, 0), max(0, width - cardWidth))
                     scrubPreviewCard(time: previewTime, image: timeline.scrubPreviewImage)
                         .offset(x: clampedX, y: -124)
                 }
             }
         }
         .frame(height: 14)
+        .onChange(of: isGestureActive) { _, active in
+            guard !active, isDraggingTimeline else { return }
+            isDraggingTimeline = false
+            chromeController.setWindowDragBlocked(false, region: "timelineDrag")
+            if !isHoveringTimeline {
+                viewModel.clearScrubPreview()
+            }
+        }
+        .onChange(of: timeline.progress) { _, newProgress in
+            guard let pendingSeekFraction else { return }
+            if abs(newProgress - pendingSeekFraction) < 0.01 {
+                settleSeekTask?.cancel()
+                settleSeekTask = nil
+                self.pendingSeekFraction = nil
+            }
+        }
+        .onChange(of: controlsVisible) { _, visible in
+            if !visible {
+                settleSeekTask?.cancel()
+                settleSeekTask = nil
+                pendingSeekFraction = nil
+                isHoveringTimeline = false
+                isDraggingTimeline = false
+                chromeController.setWindowDragBlocked(false, region: "timeline")
+                chromeController.setWindowDragBlocked(false, region: "timelineDrag")
+                viewModel.clearScrubPreview()
+            }
+        }
+        .onDisappear {
+            settleSeekTask?.cancel()
+            settleSeekTask = nil
+            pendingSeekFraction = nil
+            isHoveringTimeline = false
+            isDraggingTimeline = false
+            chromeController.setWindowDragBlocked(false, region: "timeline")
+            chromeController.setWindowDragBlocked(false, region: "timelineDrag")
+            viewModel.clearScrubPreview()
+        }
     }
 
     private func scrubPreviewCard(time: TimeInterval, image: NSImage?) -> some View {
@@ -729,7 +845,7 @@ private struct MacPlayerSkipIntroButton: View {
         if let introWindow = viewModel.introWindow,
            !viewModel.isLiveStream,
            !isSuppressedByScrub,
-           introWindow.contains(timeline.displayTime) {
+           introWindow.contains(timeline.currentTime) {
             Button {
                 viewModel.skipIntro()
             } label: {
@@ -889,7 +1005,7 @@ private struct MacPlayerChaptersPopover: View {
     }
 }
 
-private struct MacPlayerNoticeBanner: View {
+struct MacPlayerNoticeBanner: View {
     let notice: MacPlayerNotice
     let onDismiss: () -> Void
 
@@ -933,9 +1049,13 @@ private struct MacPlayerNoticeBanner: View {
 private struct MacAirPlayRouteButton: NSViewRepresentable {
     let player: AVPlayer?
     let onWillPresentRoutes: () -> Void
+    let onDidEndPresentingRoutes: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onWillPresentRoutes: onWillPresentRoutes)
+        Coordinator(
+            onWillPresentRoutes: onWillPresentRoutes,
+            onDidEndPresentingRoutes: onDidEndPresentingRoutes
+        )
     }
 
     func makeNSView(context: Context) -> AVRoutePickerView {
@@ -954,6 +1074,7 @@ private struct MacAirPlayRouteButton: NSViewRepresentable {
 
     func updateNSView(_ picker: AVRoutePickerView, context: Context) {
         context.coordinator.onWillPresentRoutes = onWillPresentRoutes
+        context.coordinator.onDidEndPresentingRoutes = onDidEndPresentingRoutes
         if picker.player !== player {
             picker.player = player
         }
@@ -961,73 +1082,23 @@ private struct MacAirPlayRouteButton: NSViewRepresentable {
 
     final class Coordinator: NSObject, AVRoutePickerViewDelegate {
         var onWillPresentRoutes: () -> Void
+        var onDidEndPresentingRoutes: () -> Void
 
-        init(onWillPresentRoutes: @escaping () -> Void) {
+        init(
+            onWillPresentRoutes: @escaping () -> Void,
+            onDidEndPresentingRoutes: @escaping () -> Void
+        ) {
             self.onWillPresentRoutes = onWillPresentRoutes
+            self.onDidEndPresentingRoutes = onDidEndPresentingRoutes
         }
 
         func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
             onWillPresentRoutes()
         }
-    }
-}
 
-private extension View {
-    func macBlocksWindowDrag() -> some View {
-        modifier(MacWindowDragBlocker())
-    }
-}
-
-private struct MacWindowDragBlocker: ViewModifier {
-    @State private var isHovering = false
-
-    func body(content: Content) -> some View {
-        content
-            .background(MacWindowDragBlockerView(blocksDrag: isHovering))
-            .onHover { isHovering = $0 }
-    }
-}
-
-private struct MacWindowDragBlockerView: NSViewRepresentable {
-    let blocksDrag: Bool
-
-    func makeNSView(context: Context) -> BlockerView {
-        let view = BlockerView()
-        view.blocksDrag = blocksDrag
-        return view
-    }
-
-    func updateNSView(_ view: BlockerView, context: Context) {
-        view.blocksDrag = blocksDrag
-    }
-
-    static func dismantleNSView(_ view: BlockerView, coordinator: ()) {
-        view.blocksDrag = false
-    }
-
-    final class BlockerView: NSView {
-        var blocksDrag = false {
-            didSet {
-                guard oldValue != blocksDrag else { return }
-                window?.isMovableByWindowBackground = !blocksDrag
-            }
+        func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            onDidEndPresentingRoutes()
         }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if blocksDrag, newWindow !== window {
-                window?.isMovableByWindowBackground = true
-            }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if blocksDrag {
-                window?.isMovableByWindowBackground = false
-            }
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

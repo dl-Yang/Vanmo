@@ -144,10 +144,12 @@
 		AA73A824D51E2ABF1E6394D5 /* ScanSyncBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C765C23D38D32911EEDECB /* ScanSyncBanner.swift */; };
 		AB24AEB3269D3234A4551928 /* MacLibraryHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB8D04491E43FFAB67798BFC /* MacLibraryHomeView.swift */; };
 		ABEBB8DFF54C2614AD4936A4 /* DownloadManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8A754B820B0940F082A42A0 /* DownloadManagementView.swift */; };
+		AC76192098A687B1183D6F7A /* MacHomeInlinePreviewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2A265F44F46F7CEF293F80 /* MacHomeInlinePreviewController.swift */; };
 		AD11EF1D2229D53EC64E64A7 /* VPlayerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40BDCDB961F9137CD061D5EB /* VPlayerEngine.swift */; };
 		AFCD48B91C6FD6215A9A0114 /* MacVPlayerSubtitleMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6F54BB1627C0C95D3CFF1D /* MacVPlayerSubtitleMapper.swift */; };
 		B0434F7B3AEC579CDD202B36 /* CountryMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5142357466F69E4FBA98C44 /* CountryMapper.swift */; };
 		B4F4AE60205C5A1E58D7F017 /* VanmoDownloadWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9B7EE7D748A71B6BB9544AF3 /* VanmoDownloadWidget.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B5C3BAB9AA0BF791B84A3043 /* MacContinueWatchingHeroPager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84E4F1C33C4DFAEB4229272D /* MacContinueWatchingHeroPager.swift */; };
 		B68EC4B95F8D05BE5E67DD73 /* MacAppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C24C1365789AC10FDE893F /* MacAppState.swift */; };
 		B7A9D4A1B82703BC7469CFD1 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4899D11636AAC1F440051DA /* SearchView.swift */; };
 		B81860158F229AAAC96C7CD5 /* TrackSelectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB50A9840B362764031D0025 /* TrackSelectorView.swift */; };
@@ -322,9 +324,11 @@
 		7AF19AE215CA81F744801398 /* DownloadLiveActivityBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DownloadLiveActivityBridge.swift; sourceTree = "<group>"; };
 		7B45846B6B09E717C245CFD9 /* MacScanSyncBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScanSyncBanner.swift; sourceTree = "<group>"; };
 		7BAFA7DEA8E1C7B77F951404 /* ftp.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = ftp.png; sourceTree = "<group>"; };
+		7C2A265F44F46F7CEF293F80 /* MacHomeInlinePreviewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHomeInlinePreviewController.swift; sourceTree = "<group>"; };
 		7E56E086FB3E50923008C4CD /* FilterChipsRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilterChipsRow.swift; sourceTree = "<group>"; };
 		806ACA84E582C4C81E6687B9 /* DirectLinkView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectLinkView.swift; sourceTree = "<group>"; };
 		8331488DDF8E08E73F3667EF /* Vanmo-Cloud.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "Vanmo-Cloud.entitlements"; sourceTree = "<group>"; };
+		84E4F1C33C4DFAEB4229272D /* MacContinueWatchingHeroPager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacContinueWatchingHeroPager.swift; sourceTree = "<group>"; };
 		8636415210B4191F85B68B7E /* MacRemoteImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRemoteImage.swift; sourceTree = "<group>"; };
 		86D3F3AD3CCD5F63E8C40925 /* EmptyStateView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmptyStateView.swift; sourceTree = "<group>"; };
 		8975545DA300E57FD1C133D1 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -815,9 +819,11 @@
 			isa = PBXGroup;
 			children = (
 				730DA18B0B85AE160E3B54BE /* MacCollectionFolderListView.swift */,
+				84E4F1C33C4DFAEB4229272D /* MacContinueWatchingHeroPager.swift */,
 				ABF5F0C14AD796EE9479119E /* MacEmbyFolderBrowseView.swift */,
 				231BF52C85B85529779336BB /* MacFavoritesListView.swift */,
 				21D87036A666DAFD6095FA97 /* MacHistoryListView.swift */,
+				7C2A265F44F46F7CEF293F80 /* MacHomeInlinePreviewController.swift */,
 				6EC988F514EC1CDBAADD33DB /* MacLibraryEmptyStateView.swift */,
 				BB8D04491E43FFAB67798BFC /* MacLibraryHomeView.swift */,
 				EDA3C4A9A6E5C41D88C88A0D /* MacLibraryItemDestination.swift */,
@@ -1344,6 +1350,7 @@
 				0FF17D988CF0CB2C99AB934A /* MacConnectionTypeGroups.swift in Sources */,
 				60FA29961D5E179227A2CCF0 /* MacConnectionsBrowseView.swift in Sources */,
 				2A2B6EB9673A6E70E8E26511 /* MacConnectionsViewModel.swift in Sources */,
+				B5C3BAB9AA0BF791B84A3043 /* MacContinueWatchingHeroPager.swift in Sources */,
 				7E03C279AF25FF1638DB5A5F /* MacDesignTokens.swift in Sources */,
 				DCDBB350B278CFA001105C4D /* MacDirectLinkView.swift in Sources */,
 				C836DB936705EFC2025E0BE1 /* MacDownloadHeroController.swift in Sources */,
@@ -1357,6 +1364,7 @@
 				F6BA5C91FFCA48059F3E3AC0 /* MacHistoryListView.swift in Sources */,
 				1A1CB8FC4D8EDCEBB9034F7B /* MacHlsSegmentFixServer.swift in Sources */,
 				93D79E4B24BB123992D01808 /* MacHomeCollectionCache.swift in Sources */,
+				AC76192098A687B1183D6F7A /* MacHomeInlinePreviewController.swift in Sources */,
 				A17779D3C9E993EEC64D149D /* MacLibraryEmptyStateView.swift in Sources */,
 				AB24AEB3269D3234A4551928 /* MacLibraryHomeView.swift in Sources */,
 				6552953C998DADD0EAF96B00 /* MacLibraryItemDestination.swift in Sources */,

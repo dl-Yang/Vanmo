@@ -5,11 +5,16 @@ import VanmoCore
 struct MacMediaDetailContent {
     var enrichedOverview: String?
     var enrichedGenres: [String]
+    var year: Int?
+    var rating: Double?
+    var contentRating: String?
     var logoURL: URL?
-    var backdropURL: URL?
+    var backdropURLs: [URL]
     var castMembers: [CastMemberDisplay]
     var seasons: [SeasonInfo]
     var collections: [ServerMediaItem]
+
+    var backdropURL: URL? { backdropURLs.first }
 }
 
 @MainActor
@@ -40,6 +45,18 @@ final class MacMediaDetailEpisodeState: ObservableObject {
 }
 
 @MainActor
+final class MacMediaDetailTechnicalState: ObservableObject {
+    @Published var videoWidth: Int?
+    @Published var videoHeight: Int?
+    @Published var videoCodec: String?
+    @Published var videoBitDepth: Int?
+    @Published var bitRate: Int?
+    @Published var dynamicRange: String?
+    @Published var audioTracks: [AudioTrackInfo] = []
+    @Published var episodeFileNameHint: String?
+}
+
+@MainActor
 final class MacMediaDetailActionState: ObservableObject {
     @Published var isRefreshingMetadata = false
     @Published var refreshErrorMessage: String?
@@ -51,6 +68,7 @@ final class MacMediaDetailStore: ObservableObject {
     let castState = MacMediaDetailCastState()
     let collectionState = MacMediaDetailCollectionState()
     let episodeState = MacMediaDetailEpisodeState()
+    let technicalState = MacMediaDetailTechnicalState()
     let actionState = MacMediaDetailActionState()
 
     var content: MacMediaDetailContent? {
@@ -66,8 +84,11 @@ final class MacMediaDetailStore: ObservableObject {
                 MacMediaDetailContent(
                     enrichedOverview: $0.enrichedOverview,
                     enrichedGenres: $0.enrichedGenres,
+                    year: $0.year,
+                    rating: $0.rating,
+                    contentRating: $0.contentRating,
                     logoURL: $0.logoURL,
-                    backdropURL: $0.backdropURL,
+                    backdropURLs: $0.backdropURLs,
                     castMembers: [],
                     seasons: [],
                     collections: []
@@ -171,8 +192,11 @@ final class MacMediaDetailStore: ObservableObject {
             content = MacMediaDetailContent(
                 enrichedOverview: item.overview,
                 enrichedGenres: [],
+                year: item.year,
+                rating: item.rating,
+                contentRating: item.contentRating,
                 logoURL: nil,
-                backdropURL: nil,
+                backdropURLs: item.backdropURL.map { [$0] } ?? [],
                 castMembers: [],
                 seasons: [SeasonInfo(seasonNumber: 1)],
                 collections: []
@@ -209,6 +233,14 @@ final class MacMediaDetailStore: ObservableObject {
         isLoading = true
         resetEpisodePagingState()
         content = baseContent(for: item)
+        technicalState.videoWidth = item.videoWidth
+        technicalState.videoHeight = item.videoHeight
+        technicalState.videoCodec = item.videoCodec
+        technicalState.videoBitDepth = nil
+        technicalState.bitRate = nil
+        technicalState.dynamicRange = item.dynamicRange
+        technicalState.audioTracks = item.audioTracks
+        technicalState.episodeFileNameHint = nil
 
         async let aggregateTask: Void = performAggregate(
             item: item,
@@ -425,8 +457,11 @@ final class MacMediaDetailStore: ObservableObject {
         return MacMediaDetailContent(
             enrichedOverview: item.overview,
             enrichedGenres: item.genres,
+            year: item.year,
+            rating: item.rating,
+            contentRating: item.contentRating,
             logoURL: item.logoURL,
-            backdropURL: item.backdropURL ?? item.posterURL,
+            backdropURLs: item.backdropURL.map { [$0] } ?? [],
             castMembers: members,
             seasons: [],
             collections: []
@@ -446,15 +481,52 @@ final class MacMediaDetailStore: ObservableObject {
         if !record.genres.isEmpty {
             snapshot.enrichedGenres = record.genres
         }
+        snapshot.year = record.year ?? snapshot.year
+        snapshot.rating = record.rating ?? snapshot.rating
+        snapshot.contentRating = MediaCapabilityTags.normalizedContentRating(record.contentRating)
+            ?? snapshot.contentRating
         snapshot.logoURL = record.resolvedLogoURL(rootDirectory: root) ?? snapshot.logoURL
-        if let backdrop = record.resolvedBackdropURL(rootDirectory: root) ?? record.posterRemoteURL {
-            snapshot.backdropURL = backdrop
+        let resolvedBackdrops = record.resolvedBackdropURLs(rootDirectory: root)
+        if !resolvedBackdrops.isEmpty {
+            snapshot.backdropURLs = resolvedBackdrops
+        } else if snapshot.backdropURLs.isEmpty, let posterFallback = record.posterRemoteURL {
+            snapshot.backdropURLs = [posterFallback]
         }
         summaryState.content = snapshot
 
         let members = record.makeCastDisplays(rootDirectory: root)
         if !members.isEmpty {
             castState.members = members
+        }
+
+        technicalState.videoWidth = record.videoWidth ?? technicalState.videoWidth
+        technicalState.videoHeight = record.videoHeight ?? technicalState.videoHeight
+        technicalState.videoCodec = record.videoCodec ?? technicalState.videoCodec
+        technicalState.videoBitDepth = record.videoBitDepth ?? technicalState.videoBitDepth
+        technicalState.bitRate = record.bitRate ?? technicalState.bitRate
+        technicalState.dynamicRange = record.dynamicRange ?? technicalState.dynamicRange
+        if !record.audioTracks.isEmpty {
+            technicalState.audioTracks = record.audioTracks
+        }
+    }
+
+    private func applyTechnicalFields(from episodes: [EpisodeInfo]) {
+        let names = episodes.compactMap(\.originalFileName).joined(separator: " ")
+        technicalState.episodeFileNameHint = names.isEmpty ? nil : names
+
+        let match = episodes.first {
+            ($0.videoWidth ?? 0) > 0 || ($0.videoHeight ?? 0) > 0 || $0.videoCodec != nil
+        }
+        guard let match else { return }
+
+        technicalState.videoWidth = technicalState.videoWidth ?? match.videoWidth
+        technicalState.videoHeight = technicalState.videoHeight ?? match.videoHeight
+        technicalState.videoCodec = technicalState.videoCodec ?? match.videoCodec
+        technicalState.videoBitDepth = technicalState.videoBitDepth ?? match.videoBitDepth
+        technicalState.bitRate = technicalState.bitRate ?? match.bitRate
+        technicalState.dynamicRange = technicalState.dynamicRange ?? match.dynamicRange
+        if technicalState.audioTracks.isEmpty && !match.audioTracks.isEmpty {
+            technicalState.audioTracks = match.audioTracks
         }
     }
 
@@ -555,10 +627,11 @@ final class MacMediaDetailStore: ObservableObject {
                 seasonEpisodes.append(contentsOf: merged.filter { !existingIDs.contains($0.id) })
             }
 
-            episodeStartIndex = startIndex + page.items.count
+            let consumed = max(page.rawItemCount, page.items.count)
+            episodeStartIndex = startIndex + consumed
             episodeTotalCount = max(page.totalRecordCount, episodeStartIndex)
             // 满页则继续；末页不足 pageSize，或 totalSize 回退哨兵耗尽后自然停
-            hasMoreEpisodes = page.items.count >= episodePageSize
+            hasMoreEpisodes = consumed >= episodePageSize
                 && episodeStartIndex < page.totalRecordCount
             let cacheKey = MetadataCacheKey.from(item)
             Task(priority: .utility) {
@@ -581,6 +654,8 @@ final class MacMediaDetailStore: ObservableObject {
             }
             // loadMore 失败保留 hasMore，便于再次滚动重试
         }
+
+        applyTechnicalFields(from: seasonEpisodes)
     }
 
     private func fetchLocalEpisodes(for item: MediaItem, in modelContext: ModelContext) -> [MediaItem] {
@@ -693,7 +768,7 @@ final class MacMediaDetailStore: ObservableObject {
                 .filter { $0.seasonNumber == season }
                 .sorted { $0.episodeNumber < $1.episodeNumber }
             let slice = Array(filtered.dropFirst(startIndex).prefix(pageSize))
-            return EpisodePage(items: slice, totalRecordCount: filtered.count)
+            return EpisodePage(items: slice, totalRecordCount: filtered.count, rawItemCount: slice.count)
         default:
             if let snapshot {
                 return try await EmbyEpisodeFetcher.fetchEpisodesPage(

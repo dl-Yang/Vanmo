@@ -11,22 +11,97 @@ struct MacEpisodeSelectorDrawerContent: View {
                 seasonPicker
             }
 
-            if viewModel.selectedSeasonEpisodes.isEmpty {
+            if viewModel.selectedSeasonTotalCount > 0 {
+                HStack {
+                    Text(L10n.tr("本季 %d 集", viewModel.selectedSeasonTotalCount))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(MacDesignTokens.Cinema.textDim)
+                    Spacer()
+                }
+            }
+
+            if viewModel.isLoadingEpisodes && viewModel.selectedSeasonEpisodes.isEmpty {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(L10n.tr("加载中..."))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(MacDesignTokens.Cinema.textMuted)
+                }
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .center)
+            } else if viewModel.selectedSeasonEpisodes.isEmpty {
                 Text(L10n.tr("暂无剧集"))
                     .font(.system(size: 12))
                     .foregroundStyle(MacDesignTokens.Cinema.textDim)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 6) {
-                        ForEach(viewModel.selectedSeasonEpisodes) { episode in
-                            episodeRow(episode)
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        LazyVStack(spacing: 6) {
+                            ForEach(viewModel.selectedSeasonEpisodes) { episode in
+                                episodeRow(episode)
+                                    .id(episode.id)
+                                    .onAppear {
+                                        Task {
+                                            await loadMoreIfNeeded(current: episode)
+                                        }
+                                    }
+                            }
+
+                            if viewModel.hasMoreEpisodesInSelectedSeason || viewModel.isLoadingMoreEpisodes {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text(L10n.tr("加载中..."))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(MacDesignTokens.Cinema.textDim)
+                                }
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity)
+                                .onAppear {
+                                    Task {
+                                        await viewModel.loadMoreEpisodesInSelectedSeason()
+                                    }
+                                }
+                            }
                         }
                     }
+                    .frame(maxHeight: 280)
+                    .onAppear {
+                        scrollToCurrentEpisode(using: proxy)
+                    }
+                    .onChange(of: viewModel.currentEpisodeID) { _, _ in
+                        scrollToCurrentEpisode(using: proxy)
+                    }
                 }
-                .frame(maxHeight: 280)
             }
+        }
+    }
+
+    private func loadMoreIfNeeded(current episode: MacPlayerEpisode) async {
+        guard viewModel.hasMoreEpisodesInSelectedSeason,
+              !viewModel.isLoadingMoreEpisodes,
+              !viewModel.isLoadingEpisodes else {
+            return
+        }
+        let episodes = viewModel.selectedSeasonEpisodes
+        guard let index = episodes.firstIndex(where: { $0.id == episode.id }),
+              index >= episodes.count - 4 else {
+            return
+        }
+        await viewModel.loadMoreEpisodesInSelectedSeason()
+    }
+
+    private func scrollToCurrentEpisode(using proxy: ScrollViewProxy) {
+        guard let currentID = viewModel.currentEpisodeID,
+              viewModel.selectedSeasonEpisodes.contains(where: { $0.id == currentID }) else {
+            return
+        }
+        Task { @MainActor in
+            await Task.yield()
+            proxy.scrollTo(currentID, anchor: .center)
         }
     }
 
@@ -36,7 +111,7 @@ struct MacEpisodeSelectorDrawerContent: View {
                 ForEach(viewModel.episodeGroups) { group in
                     let selected = isSelectedSeason(group.seasonNumber)
                     Button {
-                        viewModel.selectedEpisodeSeason = group.seasonNumber
+                        viewModel.selectEpisodeSeason(group.seasonNumber)
                     } label: {
                         Text(LocalizedFormat.seasonLabel(group.seasonNumber))
                             .font(.system(size: 11, weight: selected ? .semibold : .medium))

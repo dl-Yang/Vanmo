@@ -35,13 +35,31 @@ struct MacFavoritesListView: View {
     @StateObject private var viewModel = MacFavoritesListViewModel()
     @State private var searchText = ""
     @State private var isSearching = false
+    @State private var filter4KOnly = false
+    @State private var filterUnwatchedOnly = false
     @State private var mediaPurgeHandlerId: UUID?
 
     private var displayItems: [MediaItem] {
         let alive = viewModel.items.filter { !$0.isDeleted }
-        let base = MacLibrarySorting.sorted(alive, by: libraryViewModel.sortOption)
-        guard isSearching, !searchText.isEmpty else { return base }
-        return base.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+        let filtered = alive.filter { item in
+            if isSearching, !searchText.isEmpty,
+               !item.displayTitle.localizedCaseInsensitiveContains(searchText),
+               !item.title.localizedCaseInsensitiveContains(searchText) {
+                return false
+            }
+            if filter4KOnly && !item.is4KVideo {
+                return false
+            }
+            if filterUnwatchedOnly && item.isWatched {
+                return false
+            }
+            return true
+        }
+        return MacLibrarySorting.sorted(filtered, by: libraryViewModel.sortOption)
+    }
+
+    private var hasActiveExtraFilters: Bool {
+        filter4KOnly || filterUnwatchedOnly || viewModel.scope != .all || (isSearching && !searchText.isEmpty)
     }
 
     var body: some View {
@@ -79,6 +97,12 @@ struct MacFavoritesListView: View {
         .onChange(of: viewModel.scope) { _, _ in
             Task { await viewModel.reload() }
         }
+        .task(id: "\(viewModel.scope.rawValue)-\(filter4KOnly)-\(filterUnwatchedOnly)-\(searchText)-\(viewModel.isLoading)-\(viewModel.items.count)") {
+            guard displayItems.isEmpty, viewModel.hasMore, !viewModel.isLoading, !viewModel.isLoadingMore else {
+                return
+            }
+            await viewModel.loadNextPage()
+        }
         .onChange(of: appState.mediaPurgeEvent?.nonce) { _, _ in
             guard let connectionId = appState.mediaPurgeEvent?.connectionId else { return }
             viewModel.removeItems(forConnectionId: connectionId)
@@ -104,6 +128,26 @@ struct MacFavoritesListView: View {
                 Text(L10n.tr("你标记收藏的电影和电视剧会显示在这里。"))
                     .font(.system(size: 13))
                     .foregroundStyle(theme.secondaryText)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if displayItems.isEmpty {
+            VStack(spacing: 14) {
+                Image("MacCatFolderCurious")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 72, height: 56)
+                Text(L10n.tr("没有匹配的媒体"))
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.primaryText)
+                Text(L10n.tr("尝试调整筛选条件或搜索关键词。"))
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.secondaryText)
+                if hasActiveExtraFilters {
+                    Button(L10n.tr("重置筛选")) {
+                        resetFilters()
+                    }
+                    .buttonStyle(MacCatGlassButtonStyle(height: 34, horizontalPadding: 16, isActive: true))
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
@@ -151,32 +195,35 @@ struct MacFavoritesListView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
+        let isAllActive = viewModel.scope == .all && !filter4KOnly && !filterUnwatchedOnly
+        return HStack(spacing: 12) {
             Text(L10n.tr("收藏"))
                 .font(MacDesignTokens.Typography.headerTitle)
                 .foregroundStyle(theme.primaryText)
 
-            HStack(spacing: 6) {
-                ForEach(MacFavoriteLibraryScope.allCases) { scope in
-                    let isSelected = viewModel.scope == scope
-                    Button {
-                        viewModel.scope = scope
-                    } label: {
-                        Text(scope.title)
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? theme.accentAmber : theme.secondaryText)
-                            .padding(.horizontal, 11)
-                            .frame(height: 26)
-                            .background(
-                                isSelected ? theme.amberTintFill : theme.surfacePill,
-                                in: Capsule()
-                            )
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(isSelected ? theme.strokeAmber : theme.strokeGlass, lineWidth: 0.8)
-                            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    MacLibraryFilterPill(title: L10n.tr("全部"), isSelected: isAllActive) {
+                        viewModel.scope = .all
+                        filter4KOnly = false
+                        filterUnwatchedOnly = false
                     }
-                    .buttonStyle(.plain)
+
+                    MacLibraryFilterPill(title: L10n.tr("电影"), isSelected: viewModel.scope == .movie) {
+                        viewModel.scope = viewModel.scope == .movie ? .all : .movie
+                    }
+
+                    MacLibraryFilterPill(title: L10n.tr("电视剧"), isSelected: viewModel.scope == .tvShow) {
+                        viewModel.scope = viewModel.scope == .tvShow ? .all : .tvShow
+                    }
+
+                    MacLibraryFilterPill(title: "4K", isSelected: filter4KOnly) {
+                        filter4KOnly.toggle()
+                    }
+
+                    MacLibraryFilterPill(title: L10n.tr("未观看"), isSelected: filterUnwatchedOnly) {
+                        filterUnwatchedOnly.toggle()
+                    }
                 }
             }
             .padding(.leading, 8)
@@ -210,6 +257,13 @@ struct MacFavoritesListView: View {
         .padding(.horizontal, MacDesignTokens.Layout.contentPadding)
         .padding(.top, 18)
         .padding(.bottom, 10)
+    }
+
+    private func resetFilters() {
+        viewModel.scope = .all
+        filter4KOnly = false
+        filterUnwatchedOnly = false
+        searchText = ""
     }
 
     private var searchField: some View {

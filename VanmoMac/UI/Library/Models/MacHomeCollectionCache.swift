@@ -42,6 +42,7 @@ struct MacHomePreviewItemCache: Codable, Sendable {
     let episodeNumber: Int?
     let mediaType: String
     let posterURL: URL?
+    let backdropURL: URL?
     let year: Int?
     let rating: Double?
     let lastPlaybackPosition: TimeInterval
@@ -49,6 +50,38 @@ struct MacHomePreviewItemCache: Codable, Sendable {
     let streamURL: URL
     /// 服务端 DateCreated；缺失时（旧缓存）保持数组原有顺序，不再按 addedAt 重排。
     let addedAt: Date?
+
+    init(
+        serverId: String?,
+        title: String,
+        showTitle: String?,
+        seasonNumber: Int?,
+        episodeNumber: Int?,
+        mediaType: String,
+        posterURL: URL?,
+        backdropURL: URL? = nil,
+        year: Int?,
+        rating: Double?,
+        lastPlaybackPosition: TimeInterval,
+        duration: TimeInterval,
+        streamURL: URL,
+        addedAt: Date?
+    ) {
+        self.serverId = serverId
+        self.title = title
+        self.showTitle = showTitle
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.mediaType = mediaType
+        self.posterURL = posterURL
+        self.backdropURL = backdropURL
+        self.year = year
+        self.rating = rating
+        self.lastPlaybackPosition = lastPlaybackPosition
+        self.duration = duration
+        self.streamURL = streamURL
+        self.addedAt = addedAt
+    }
 }
 
 actor MacHomeCollectionCache {

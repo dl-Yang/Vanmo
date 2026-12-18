@@ -8,6 +8,58 @@ struct MacLibraryHomeView: View {
     @EnvironmentObject private var connectionsViewModel: MacConnectionsViewModel
     @Environment(\.macTheme) private var theme
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
+
+    @StateObject private var inlinePreviewController = MacHomeInlinePreviewController()
+
+    @State private var currentContinueWatchingIndex = 0
+    @State private var isPagerDragging = false
+    @State private var isUserScrolling = false
+    @State private var isHeroVisibleInScroll = true
+    @State private var isViewVisible = false
+    @State private var scrollOffset: CGFloat = 0
+    @State private var scrollSettleTask: Task<Void, Never>?
+    @State private var mediaPurgeHandlerId: UUID?
+
+    private let continueWatchingMaxPages = 5
+    private let heroHeight: CGFloat = 440
+
+    private var visibleContinueWatchingItems: [MediaItem] {
+        Array(libraryViewModel.recentlyPlayed.prefix(continueWatchingMaxPages))
+    }
+
+    private var currentContinueWatchingItem: MediaItem? {
+        let items = visibleContinueWatchingItems
+        guard !items.isEmpty else { return nil }
+        let safeIndex = min(max(currentContinueWatchingIndex, 0), items.count - 1)
+        return items[safeIndex]
+    }
+
+    private var hasContinueWatchingSection: Bool {
+        !visibleContinueWatchingItems.isEmpty
+    }
+
+    private var inlineEligibilityKey: MacHomeInlineEligibilityKey {
+        MacHomeInlineEligibilityKey(
+            isLibraryEmpty: libraryViewModel.isLibraryEmpty,
+            hasContinueWatching: hasContinueWatchingSection,
+            isViewVisible: isViewVisible,
+            scenePhase: scenePhase,
+            isApplicationActive: inlinePreviewController.isApplicationActive,
+            isHostWindowKey: inlinePreviewController.isHostWindowKey,
+            contentRoute: appState.contentRoute,
+            selectedMediaItemID: appState.selectedMediaItem?.id,
+            isPlayerPresented: appState.isPlayerPresented,
+            isAddConnectionPresented: appState.isAddConnectionPresented,
+            editingConnectionID: appState.editingConnection?.id,
+            pendingCredentialConnectionID: connectionsViewModel.pendingMissingCredentialConnection?.id,
+            isHeroVisibleInScroll: isHeroVisibleInScroll,
+            isPagerDragging: isPagerDragging,
+            isUserScrolling: isUserScrolling,
+            currentIndex: currentContinueWatchingIndex,
+            recentIDs: visibleContinueWatchingItems.map(\.id)
+        )
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -24,12 +76,31 @@ struct MacLibraryHomeView: View {
         }
         .background(theme.appBackground)
         .onAppear {
+            isViewVisible = true
             libraryViewModel.setModelContext(modelContext)
+            if mediaPurgeHandlerId == nil {
+                mediaPurgeHandlerId = appState.registerMediaPurgeHandler { _ in
+                    inlinePreviewController.stop(reason: "connectionPurge")
+                }
+            }
+            syncInlinePlaybackEligibility()
+        }
+        .onDisappear {
+            isViewVisible = false
+            scrollSettleTask?.cancel()
+            scrollSettleTask = nil
+            isUserScrolling = false
+            if let mediaPurgeHandlerId {
+                appState.unregisterMediaPurgeHandler(mediaPurgeHandlerId)
+                self.mediaPurgeHandlerId = nil
+            }
+            inlinePreviewController.stop(reason: "homeDisappear")
         }
         .task {
             await connectionsViewModel.loadSavedConnections()
             await libraryViewModel.loadInitialSections(connections: connectionsViewModel.savedConnections)
             libraryViewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
+            syncInlinePlaybackEligibility()
         }
         .onChange(of: appState.selectedFilter) { _, newValue in
             libraryViewModel.reload(filter: newValue, section: appState.selectedSection)
@@ -40,54 +111,215 @@ struct MacLibraryHomeView: View {
         .onChange(of: libraryViewModel.sortOption) { _, _ in
             libraryViewModel.reload(filter: appState.selectedFilter, section: appState.selectedSection)
         }
+        .onChange(of: inlineEligibilityKey) { _, _ in
+            syncInlinePlaybackEligibility()
+        }
+        .onChange(of: appState.mediaPurgeEvent?.nonce) { _, _ in
+            inlinePreviewController.stop(reason: "connectionPurge")
+        }
     }
 
     private var homeContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                if let heroItem = featuredHeroItem {
-                    MacFeaturedHeroBanner(
-                        item: heroItem,
-                        sourceLabel: heroSourceLabel(for: heroItem),
-                        onPlay: {
-                            let startPosition = heroItem.lastPlaybackPosition > 0 ? heroItem.lastPlaybackPosition : 0
-                            appState.play(heroItem, from: startPosition)
+                if hasContinueWatchingSection {
+                    MacContinueWatchingHeroPager(
+                        items: visibleContinueWatchingItems,
+                        heroHeight: heroHeight,
+                        scrollOffset: scrollOffset,
+                        inlineController: inlinePreviewController,
+                        resolveBackdropURL: { item in
+                            libraryViewModel.resolvedHeroBackdropURL(for: item, in: modelContext)
                         },
-                        onInspectDetails: {
-                            appState.openDetail(heroItem)
+                        loadCachedBackdropURL: { item in
+                            await libraryViewModel.loadCachedBackdropURL(for: item)
+                        },
+                        resolveLogoURL: { item in
+                            libraryViewModel.resolvedLogoURL(for: item, in: modelContext)
+                        },
+                        loadCachedLogoURL: { item in
+                            await libraryViewModel.loadCachedLogoURL(for: item)
+                        },
+                        onCurrentIndexChanged: { newIndex in
+                            currentContinueWatchingIndex = newIndex
+                        },
+                        onDraggingChanged: { dragging in
+                            isPagerDragging = dragging
+                            if dragging {
+                                inlinePreviewController.handlePagerDragStarted()
+                            }
+                        },
+                        onInspectDetail: { item in
+                            openContinueWatchingDetail(for: item)
+                        },
+                        onPromoteToFullScreen: { item in
+                            promoteInlineToFullScreen(for: item)
+                        },
+                        onOpenAllHistory: {
+                            inlinePreviewController.stop(reason: "openAllHistory")
+                            appState.selectLibrarySection(.history)
                         }
                     )
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        let frame = proxy.frame(in: .named("macLibraryHomeScroll"))
+                        return frame.minY > -220 && frame.maxY > 120
+                    } action: { visible in
+                        isHeroVisibleInScroll = visible
+                    }
+                } else {
+                    Spacer()
+                        .frame(height: 36)
                 }
 
-                if !libraryViewModel.recentlyPlayed.isEmpty {
-                    continueWatchingSection
-                }
+                VStack(alignment: .leading, spacing: 22) {
+                    if !recentlyAddedItems.isEmpty {
+                        recentlyAddedSection
+                    }
 
-                if !recentlyAddedItems.isEmpty {
-                    recentlyAddedSection
-                }
+                    if !libraryViewModel.folderBookmarks.isEmpty {
+                        folderBookmarksSection
+                    }
 
-                if !libraryViewModel.folderBookmarks.isEmpty {
-                    folderBookmarksSection
-                }
+                    if hasEmbyConnectionsConfigured {
+                        embyCollectionSections
+                    }
 
-                if hasEmbyConnectionsConfigured {
-                    embyCollectionSections
+                    scannedLibrarySections
                 }
-
-                scannedLibrarySections
+                .padding(.horizontal, MacDesignTokens.Layout.contentPadding)
+                .padding(.bottom, 32)
             }
-            .padding(.horizontal, MacDesignTokens.Layout.contentPadding)
-            .padding(.top, featuredHeroItem == nil ? 28 : 10)
-            .padding(.bottom, 32)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.frame(in: .named("macLibraryHomeScroll")).minY
+            } action: { offset in
+                let delta = abs(offset - scrollOffset)
+                scrollOffset = offset
+                if delta > 1.5 {
+                    if !isUserScrolling {
+                        isUserScrolling = true
+                        inlinePreviewController.handleUserScrollOrDragStarted(reason: "scrollOffsetMoved")
+                    }
+                    scheduleScrollSettledReset()
+                }
+            }
         }
+        .coordinateSpace(name: "macLibraryHomeScroll")
+        .ignoresSafeArea(edges: hasContinueWatchingSection ? .top : [])
     }
 
     private var hasEmbyConnectionsConfigured: Bool {
         libraryViewModel.hasConfiguredEmbyConnections || !libraryViewModel.orderedEmbyConnections.isEmpty
     }
 
-    // MARK: - Featured & Recently Added Data
+    // MARK: - Inline Preview Coordination & Routing
+
+    private func scheduleScrollSettledReset() {
+        scrollSettleTask?.cancel()
+        scrollSettleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            isUserScrolling = false
+        }
+    }
+
+    private func syncInlinePlaybackEligibility() {
+        let isEligible = !libraryViewModel.isLibraryEmpty
+            && hasContinueWatchingSection
+            && isViewVisible
+            && scenePhase == .active
+            && inlinePreviewController.isApplicationActive
+            && inlinePreviewController.isHostWindowKey
+            && appState.contentRoute == .library
+            && appState.selectedMediaItem == nil
+            && !appState.isPlayerPresented
+            && !appState.isAddConnectionPresented
+            && appState.editingConnection == nil
+            && connectionsViewModel.pendingMissingCredentialConnection == nil
+            && isHeroVisibleInScroll
+            && !isPagerDragging
+            && !isUserScrolling
+
+        inlinePreviewController.updateEligibility(
+            currentItem: currentContinueWatchingItem,
+            isEligible: isEligible,
+            modelContext: modelContext,
+            connectionsViewModel: connectionsViewModel
+        )
+    }
+
+    private func promoteInlineToFullScreen(for item: MediaItem) {
+        guard !appState.isPlayerPresented else { return }
+        if let activeVM = inlinePreviewController.detachForFullScreenPromotion(),
+           activeVM.itemForPresentation.id == item.id {
+            appState.playPromotingInline(activeVM)
+        } else {
+            inlinePreviewController.stop(reason: "fallbackPlay")
+            let startPosition = PlaybackPreferences.resumePlaybackEnabled ? item.lastPlaybackPosition : 0
+            appState.play(item, from: startPosition)
+        }
+    }
+
+    private func openContinueWatchingDetail(for item: MediaItem) {
+        inlinePreviewController.stop(reason: "openDetail")
+        if item.mediaType == .tvEpisode {
+            if let showItem = resolveSeriesDetailItem(for: item) {
+                appState.openDetail(showItem)
+                return
+            }
+            if let connId = item.sourceConnectionId,
+               let showTitle = item.showTitle,
+               !showTitle.isEmpty,
+               let conn = connectionsViewModel.savedConnections.first(where: { $0.id == connId }),
+               !usesServerCollectionAPI(conn),
+               conn.type != .plex {
+                appState.openScannedShowDetail(
+                    connection: conn,
+                    showTitle: showTitle,
+                    parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
+                )
+                return
+            }
+        }
+        appState.openDetail(item)
+    }
+
+    private func resolveSeriesDetailItem(for episode: MediaItem) -> MediaItem? {
+        guard let seriesId = episode.seriesId,
+              let connectionId = episode.sourceConnectionId else {
+            return nil
+        }
+
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate {
+                $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+            }
+        )
+        if let storedShow = (try? modelContext.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow }) {
+            return storedShow
+        }
+
+        let showItem = MediaItem(
+            title: episode.showTitle ?? episode.title,
+            fileURL: URL(string: "vanmo://series/\(seriesId)") ?? episode.fileURL,
+            mediaType: .tvShow,
+            fileSize: episode.fileSize
+        )
+        showItem.posterURL = libraryViewModel.resolvedPortraitPosterURL(for: episode, in: modelContext)
+        showItem.backdropURL = episode.backdropURL
+        showItem.serverId = seriesId
+        showItem.seriesId = seriesId
+        showItem.sourceConnectionId = connectionId
+        showItem.showTitle = episode.showTitle
+        showItem.year = episode.year
+        showItem.genres = episode.genres
+        showItem.overview = episode.overview
+        showItem.rating = episode.rating
+        showItem.isProgressCloudSynced = episode.isProgressCloudSynced
+        showItem.isFavoriteCloudSynced = episode.isFavoriteCloudSynced
+        return showItem
+    }
+
+    // MARK: - Recently Added Data
 
     private var aggregatedPreviewItems: [MediaItem] {
         var seenKeys = Set<String>()
@@ -115,25 +347,6 @@ struct MacLibraryHomeView: View {
             }
         }
         return result
-    }
-
-    private var featuredHeroItem: MediaItem? {
-        let candidates = aggregatedPreviewItems + libraryViewModel.recentlyPlayed.filter { !$0.isDeleted }
-        if let withBackdrop = candidates.first(where: { $0.backdropURL != nil && ($0.overview?.isEmpty == false) }) {
-            return withBackdrop
-        }
-        if let withBackdrop = candidates.first(where: { $0.backdropURL != nil }) {
-            return withBackdrop
-        }
-        return candidates.first(where: { $0.posterURL != nil }) ?? candidates.first
-    }
-
-    private func heroSourceLabel(for item: MediaItem) -> String? {
-        guard let connId = item.sourceConnectionId,
-              let conn = connectionsViewModel.savedConnections.first(where: { $0.id == connId }) else {
-            return nil
-        }
-        return conn.type.displayName
     }
 
     private var recentlyAddedItems: [MediaItem] {
@@ -164,40 +377,6 @@ struct MacLibraryHomeView: View {
     }
 
     // MARK: - Sections
-
-    private var continueWatchingSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            MacCatSectionHeaderRow(
-                title: L10n.tr("继续观看"),
-                actionTitle: L10n.tr("查看全部"),
-                action: { appState.selectLibrarySection(.history) }
-            )
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 20) {
-                    ForEach(libraryViewModel.recentlyPlayed.prefix(homeHistoryLimit)) { item in
-                        MacContinueWatchingCard(
-                            title: item.displayTitle,
-                            subtitle: continueWatchingSubtitle(item),
-                            posterURL: item.backdropURL ?? item.posterURL,
-                            progress: item.playbackProgress
-                        ) {
-                            appState.play(item, from: item.lastPlaybackPosition)
-                        }
-                        .macMediaItemContextMenu(for: item)
-                    }
-
-                    if libraryViewModel.recentlyPlayed.count > homeHistoryLimit {
-                        MacContinueWatchingMoreCard {
-                            appState.selectLibrarySection(.history)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var homeHistoryLimit: Int { 8 }
 
     private var recentlyAddedSection: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -413,30 +592,32 @@ struct MacLibraryHomeView: View {
         appState.enterConnectionBrowser(connection)
     }
 
-    private func continueWatchingSubtitle(_ item: MediaItem) -> String {
-        var parts: [String] = []
-        if item.lastPlaybackPosition > 0, item.duration > 0 {
-            parts.append(MacFormatters.formatDuration(item.lastPlaybackPosition))
-            parts.append(MacFormatters.formatDuration(item.duration))
-        } else if item.duration > 0 {
-            parts.append(MacFormatters.formatDuration(item.duration))
-        } else if let year = item.year {
-            parts.append(String(year))
-        }
-        if let dr = item.dynamicRange, !dr.isEmpty {
-            parts.append(dr.uppercased())
-        } else if let h = item.videoHeight, h >= 2000 {
-            parts.append("4K")
-        }
-        return parts.isEmpty ? item.mediaType.displayName : parts.joined(separator: " · ")
-    }
-
     private func folderPreviewSubtitle(_ item: MediaItem) -> String {
         if let year = item.year {
             return "\(item.mediaType.displayName) · \(year)"
         }
         return item.mediaType.displayName
     }
+}
+
+private struct MacHomeInlineEligibilityKey: Equatable {
+    let isLibraryEmpty: Bool
+    let hasContinueWatching: Bool
+    let isViewVisible: Bool
+    let scenePhase: ScenePhase
+    let isApplicationActive: Bool
+    let isHostWindowKey: Bool
+    let contentRoute: MacContentRoute
+    let selectedMediaItemID: UUID?
+    let isPlayerPresented: Bool
+    let isAddConnectionPresented: Bool
+    let editingConnectionID: UUID?
+    let pendingCredentialConnectionID: UUID?
+    let isHeroVisibleInScroll: Bool
+    let isPagerDragging: Bool
+    let isUserScrolling: Bool
+    let currentIndex: Int
+    let recentIDs: [UUID]
 }
 
 private struct MacHomePreviewCardModel: Equatable, Identifiable {

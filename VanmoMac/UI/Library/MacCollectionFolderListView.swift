@@ -18,6 +18,9 @@ struct MacCollectionFolderListView: View {
     @State private var errorMessage: String?
     @State private var hasLoadedOnce = false
     @State private var mediaPurgeHandlerId: UUID?
+    @State private var scopeFilter: MacFavoriteLibraryScope = .all
+    @State private var filter4KOnly = false
+    @State private var filterUnwatchedOnly = false
 
     private let pageSize = 50
     private let columns = [
@@ -31,6 +34,8 @@ struct MacCollectionFolderListView: View {
                 subtitle: "\(connection.name) · \(folder.collectionType.displayName)"
             )
 
+            filterBar
+
             Group {
                 if isLoading {
                     ProgressView(L10n.tr("加载中..."))
@@ -43,6 +48,24 @@ struct MacCollectionFolderListView: View {
                     Text(L10n.tr("此媒体库下没有可显示的项目"))
                         .foregroundStyle(theme.secondaryText)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if sortedItems.isEmpty {
+                    VStack(spacing: 14) {
+                        Image("MacCatFolderCurious")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 72, height: 56)
+                        Text(L10n.tr("没有匹配的媒体"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(theme.primaryText)
+                        Text(L10n.tr("尝试调整筛选条件或搜索关键词。"))
+                            .font(.system(size: 13))
+                            .foregroundStyle(theme.secondaryText)
+                        Button(L10n.tr("重置筛选")) {
+                            resetFilters()
+                        }
+                        .buttonStyle(MacCatGlassButtonStyle(height: 34, horizontalPadding: 16, isActive: true))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollView {
                         MacLibraryMediaLayout(viewMode: appState.viewMode) {
@@ -80,6 +103,10 @@ struct MacCollectionFolderListView: View {
             guard !hasLoadedOnce else { return }
             await loadInitialPage()
         }
+        .task(id: "\(scopeFilter.rawValue)-\(filter4KOnly)-\(filterUnwatchedOnly)-\(isLoading)-\(startIndex)-\(items.count)") {
+            guard sortedItems.isEmpty, hasMore, !isLoading, !isLoadingMore else { return }
+            await loadNextPage()
+        }
         .onAppear {
             guard mediaPurgeHandlerId == nil else { return }
             mediaPurgeHandlerId = appState.registerMediaPurgeHandler { connectionId in
@@ -95,8 +122,63 @@ struct MacCollectionFolderListView: View {
         }
     }
 
+    private var showsTypeScopeChips: Bool {
+        let hasMovies = items.contains { $0.mediaType == .movie }
+        let hasTVShows = items.contains { $0.mediaType == .tvShow }
+        return hasMovies && hasTVShows
+    }
+
+    private var filterBar: some View {
+        let isAllActive = scopeFilter == .all && !filter4KOnly && !filterUnwatchedOnly
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                MacLibraryFilterPill(title: L10n.tr("全部"), isSelected: isAllActive) {
+                    resetFilters()
+                }
+
+                if showsTypeScopeChips {
+                    MacLibraryFilterPill(title: L10n.tr("电影"), isSelected: scopeFilter == .movie) {
+                        scopeFilter = scopeFilter == .movie ? .all : .movie
+                    }
+                    MacLibraryFilterPill(title: L10n.tr("电视剧"), isSelected: scopeFilter == .tvShow) {
+                        scopeFilter = scopeFilter == .tvShow ? .all : .tvShow
+                    }
+                }
+
+                MacLibraryFilterPill(title: "4K", isSelected: filter4KOnly) {
+                    filter4KOnly.toggle()
+                }
+
+                MacLibraryFilterPill(title: L10n.tr("未观看"), isSelected: filterUnwatchedOnly) {
+                    filterUnwatchedOnly.toggle()
+                }
+            }
+            .padding(.horizontal, MacDesignTokens.Layout.contentPadding)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func resetFilters() {
+        scopeFilter = .all
+        filter4KOnly = false
+        filterUnwatchedOnly = false
+    }
+
     private var sortedItems: [MediaItem] {
-        MacLibrarySorting.sorted(items.filter { !$0.isDeleted }, by: libraryViewModel.sortOption)
+        let filtered = items.filter { item in
+            guard !item.isDeleted else { return false }
+            if scopeFilter != .all && !scopeFilter.matches(item.mediaType) {
+                return false
+            }
+            if filter4KOnly && !item.is4KVideo {
+                return false
+            }
+            if filterUnwatchedOnly && item.isWatched {
+                return false
+            }
+            return true
+        }
+        return MacLibrarySorting.sorted(filtered, by: libraryViewModel.sortOption)
     }
 
     private func openItem(_ item: MediaItem) {

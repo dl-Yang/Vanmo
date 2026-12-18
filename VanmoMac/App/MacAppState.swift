@@ -199,6 +199,7 @@ final class MacAppState: ObservableObject {
     private var activePlayerViewModel: MacPlayerViewModel?
 
     private var playerWindowController: MacPlayerWindowController?
+    private var playerLaunchGeneration: UInt64 = 0
     private weak var mainWindow: NSWindow?
     private weak var playerLibraryViewModel: MacLibraryViewModel?
     private weak var playerConnectionsViewModel: MacConnectionsViewModel?
@@ -480,17 +481,46 @@ final class MacAppState: ObservableObject {
             closePlayer()
         }
 
-        Task {
-            await VideoThumbnailQueue.shared.pause()
-            self.presentPlayer(item, from: position)
-        }
-    }
-
-    private func presentPlayer(_ item: MediaItem, from position: TimeInterval) {
+        playerLaunchGeneration &+= 1
+        let generation = playerLaunchGeneration
         playerItem = item
         playerStartPosition = position
         isPlayerPresented = true
 
+        Task {
+            await VideoThumbnailQueue.shared.pause()
+            guard generation == self.playerLaunchGeneration, self.isPlayerPresented else { return }
+            self.presentPlayer(item, from: position)
+        }
+    }
+
+    func playPromotingInline(_ viewModel: MacPlayerViewModel) {
+        if isPlayerPresented {
+            closePlayer()
+        }
+
+        viewModel.promoteToFullScreen()
+        let item = viewModel.itemForPresentation
+        let position = viewModel.timeline.currentTime
+        playerLaunchGeneration &+= 1
+        let generation = playerLaunchGeneration
+        playerItem = item
+        playerStartPosition = position
+        isPlayerPresented = true
+        registerActivePlayer(viewModel)
+
+        Task {
+            await VideoThumbnailQueue.shared.pause()
+            guard generation == self.playerLaunchGeneration, self.isPlayerPresented else { return }
+            self.presentPlayer(item, from: position, promotedViewModel: viewModel)
+        }
+    }
+
+    private func presentPlayer(
+        _ item: MediaItem,
+        from position: TimeInterval,
+        promotedViewModel: MacPlayerViewModel? = nil
+    ) {
         guard let playerLibraryViewModel,
               let playerConnectionsViewModel,
               let playerModelContainer else {
@@ -500,6 +530,7 @@ final class MacAppState: ObservableObject {
         let controller = MacPlayerWindowController(
             item: item,
             startPosition: position,
+            promotedViewModel: promotedViewModel,
             appState: self,
             libraryViewModel: playerLibraryViewModel,
             connectionsViewModel: playerConnectionsViewModel,
@@ -523,6 +554,7 @@ final class MacAppState: ObservableObject {
         // closeWindow() 会同步回调 windowWillClose → 本方法；closePlayer() 随后还会显式调用一次。
         // 以播放状态做幂等保护，避免收尾逻辑（含历史刷新通知）重复执行。
         guard isPlayerPresented || playerItem != nil else { return }
+        playerLaunchGeneration &+= 1
         activePlayerViewModel?.cleanup()
         isPlayerPresented = false
         playerItem = nil

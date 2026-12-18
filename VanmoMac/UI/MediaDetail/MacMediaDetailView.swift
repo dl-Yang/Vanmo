@@ -1,3 +1,4 @@
+import Kingfisher
 import SwiftUI
 import SwiftData
 import VanmoCore
@@ -8,6 +9,7 @@ struct MacMediaDetailView: View {
     @EnvironmentObject private var downloadManager: DownloadManager
     @Environment(\.modelContext) private var modelContext
     @Environment(\.macTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("metadata.autoDownload") private var metadataAutoDownload = true
 
     let item: MediaItem
@@ -110,20 +112,30 @@ struct MacMediaDetailView: View {
     private var observedHeroSection: some View {
         MacMediaDetailObservedObject(state: store.summaryState) { summaryState in
             MacMediaDetailObservedObject(state: store.episodeState) { episodeState in
-                heroSection(summaryState: summaryState, episodeState: episodeState)
+                MacMediaDetailObservedObject(state: store.technicalState) { technicalState in
+                    heroSection(
+                        summaryState: summaryState,
+                        episodeState: episodeState,
+                        technicalState: technicalState
+                    )
+                }
             }
         }
     }
 
     private func heroSection(
         summaryState: MacMediaDetailSummaryState,
-        episodeState: MacMediaDetailEpisodeState
+        episodeState: MacMediaDetailEpisodeState,
+        technicalState: MacMediaDetailTechnicalState
     ) -> some View {
         ZStack(alignment: .topLeading) {
-            // 全宽剧照背景 + 渐隐遮罩
+            // 全宽剧照背景 + 多剧照 5 秒轮播 + 渐隐遮罩
             ZStack(alignment: .topLeading) {
-                MacRemoteImage(
-                    url: summaryState.content?.backdropURL ?? item.backdropURL ?? item.posterURL
+                MacMediaDetailHeroBackdrop(
+                    backdropURLs: resolvedHeroBackdrops(from: summaryState),
+                    fallbackPosterURL: item.posterURL,
+                    height: MacDesignTokens.Layout.heroHeight,
+                    reduceMotion: reduceMotion
                 )
                 .frame(height: MacDesignTokens.Layout.heroHeight)
                 .frame(maxWidth: .infinity)
@@ -155,7 +167,11 @@ struct MacMediaDetailView: View {
 
             VStack(alignment: .leading, spacing: 20) {
                 detailTopNavBar
-                splitHeroHeader(summaryState: summaryState, episodeState: episodeState)
+                splitHeroHeader(
+                    summaryState: summaryState,
+                    episodeState: episodeState,
+                    technicalState: technicalState
+                )
             }
             .padding(.horizontal, MacDesignTokens.Layout.detailContentPadding)
             .padding(.top, 18)
@@ -200,7 +216,8 @@ struct MacMediaDetailView: View {
 
     private func splitHeroHeader(
         summaryState: MacMediaDetailSummaryState,
-        episodeState: MacMediaDetailEpisodeState
+        episodeState: MacMediaDetailEpisodeState,
+        technicalState: MacMediaDetailTechnicalState
     ) -> some View {
         HStack(alignment: .top, spacing: 28) {
             MacRemoteImage(url: item.posterURL ?? summaryState.content?.backdropURL ?? item.backdropURL)
@@ -231,7 +248,10 @@ struct MacMediaDetailView: View {
                     }
                 }
 
-                metadataPillsRow(summaryState: summaryState, episodeState: episodeState)
+                metadataPillsRow(
+                    summaryState: summaryState,
+                    technicalState: technicalState
+                )
 
                 if let overview = displayOverview(summaryState: summaryState), !overview.isEmpty {
                     Text(overview)
@@ -268,11 +288,12 @@ struct MacMediaDetailView: View {
 
     private func metadataPillsRow(
         summaryState: MacMediaDetailSummaryState,
-        episodeState: MacMediaDetailEpisodeState
+        technicalState: MacMediaDetailTechnicalState
     ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let badges = capabilityTags(summaryState: summaryState, technicalState: technicalState)
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if let rating = item.rating, rating > 0 {
+                if let rating = summaryState.content?.rating ?? item.rating, rating > 0 {
                     let score = rating <= 1.0 ? rating * 10.0 : rating
                     Text(String(format: "★ %.1f", score))
                         .font(.system(size: 11.5, weight: .bold))
@@ -286,7 +307,7 @@ struct MacMediaDetailView: View {
                         }
                 }
 
-                if let year = item.year {
+                if let year = summaryState.content?.year ?? item.year {
                     metadataChip(String(year))
                 }
 
@@ -297,16 +318,8 @@ struct MacMediaDetailView: View {
                     metadataChip(durationLabel)
                 }
 
-                if let height = item.videoHeight {
-                    if height >= 2000 {
-                        metadataChip("4K")
-                    } else if height >= 1000 {
-                        metadataChip("1080p")
-                    }
-                }
-
-                if let dr = item.dynamicRange, !dr.isEmpty {
-                    metadataChip(dr.uppercased())
+                ForEach(badges, id: \.self) { badge in
+                    metadataChip(badge)
                 }
 
                 ForEach(displayGenres(summaryState: summaryState).prefix(2), id: \.self) { genre in
@@ -467,11 +480,16 @@ struct MacMediaDetailView: View {
 
     private var observedMoreMenu: some View {
         MacMediaDetailObservedObject(state: store.actionState) { actionState in
-            moreMenu(actionState: actionState)
+            MacMediaDetailObservedObject(state: store.summaryState) { summaryState in
+                moreMenu(actionState: actionState, summaryState: summaryState)
+            }
         }
     }
 
-    private func moreMenu(actionState: MacMediaDetailActionState) -> some View {
+    private func moreMenu(
+        actionState: MacMediaDetailActionState,
+        summaryState: MacMediaDetailSummaryState
+    ) -> some View {
         Menu {
             Button {
                 Task { await store.toggleWatched(for: item, modelContext: modelContext) }
@@ -489,6 +507,10 @@ struct MacMediaDetailView: View {
                 Label(L10n.tr("刷新元数据"), systemImage: "arrow.clockwise")
             }
             .disabled(actionState.isRefreshingMetadata)
+
+            ShareLink(item: shareSummaryText(from: summaryState)) {
+                Label(L10n.tr("分享"), systemImage: "square.and.arrow.up")
+            }
         } label: {
             Image("MacMoreDots")
                 .renderingMode(.template)
@@ -516,6 +538,7 @@ struct MacMediaDetailView: View {
             observedEpisodesSection
             observedCollectionsSection
             observedCastSection
+            observedTechnicalSpecsSection
         }
         .padding(.horizontal, MacDesignTokens.Layout.detailContentPadding)
         .padding(.top, 24)
@@ -639,7 +662,10 @@ struct MacMediaDetailView: View {
     private func episodeCard(_ episode: EpisodeInfo) -> some View {
         let isFocused = isFocusedEpisode(episode)
         let isNextToPlay = store.nextEpisodeToPlay?.id == episode.id
-        let isHighlighted = isFocused || isNextToPlay
+        let isCompleted = episode.isWatched
+        let isInProgress = !isCompleted && episode.lastPlaybackPosition > 0 && episode.duration > 0
+        let progress = isInProgress ? min(max(episode.lastPlaybackPosition / episode.duration, 0.02), 1) : 0
+        let isHighlighted = isFocused || isNextToPlay || isInProgress
 
         return Button {
             let episodeItem = store.makeEpisodeItem(from: episode, show: item)
@@ -676,8 +702,21 @@ struct MacMediaDetailView: View {
                                 }
 
                             Spacer()
+
+                            if isCompleted {
+                                MacSleepingCatWatchedPill()
+                            }
                         }
                         Spacer()
+
+                        if isInProgress {
+                            MacCatProgressTrack(
+                                progress: progress,
+                                height: 3,
+                                showsPawThumb: true,
+                                pawSize: 10
+                            )
+                        }
                     }
                     .padding(8)
                 }
@@ -697,18 +736,37 @@ struct MacMediaDetailView: View {
                         .foregroundStyle(theme.primaryText)
                         .lineLimit(1)
 
-                    Text(episodeSubtitle(episode))
+                    Text(episodeSubtitle(episode, isCompleted: isCompleted, isInProgress: isInProgress))
                         .font(.system(size: 10.5, weight: .regular))
-                        .foregroundStyle(isHighlighted ? theme.accentAmber : theme.secondaryText)
+                        .foregroundStyle((isCompleted || isHighlighted) ? theme.accentAmber : theme.secondaryText)
                         .lineLimit(1)
                 }
                 .frame(width: 210, alignment: .leading)
             }
         }
         .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 
-    private func episodeSubtitle(_ episode: EpisodeInfo) -> String {
+    private func episodeSubtitle(
+        _ episode: EpisodeInfo,
+        isCompleted: Bool,
+        isInProgress: Bool
+    ) -> String {
+        if isCompleted {
+            if episode.duration > 0 {
+                return "\(MacFormatters.formatDuration(episode.duration)) · \(L10n.tr("已看"))"
+            }
+            return L10n.tr("已看")
+        }
+        if isInProgress {
+            let posText = MacFormatters.formatDuration(episode.lastPlaybackPosition)
+            let remaining = max(0, episode.duration - episode.lastPlaybackPosition)
+            if remaining >= 60 {
+                return "\(posText) · \(L10n.tr("还剩 %@", MacFormatters.formatDuration(remaining)))"
+            }
+            return "\(posText) · \(MacFormatters.formatDuration(episode.duration))"
+        }
         if episode.duration > 0 {
             return MacFormatters.formatDuration(episode.duration)
         }
@@ -847,6 +905,49 @@ struct MacMediaDetailView: View {
         }
     }
 
+    private var observedTechnicalSpecsSection: some View {
+        MacMediaDetailObservedObject(state: store.technicalState) { technicalState in
+            let chips = MediaCapabilityTags.mediaSpecificationChips(
+                videoCodec: technicalState.videoCodec ?? item.videoCodec,
+                bitDepth: technicalState.videoBitDepth,
+                audioTracks: technicalState.audioTracks.isEmpty ? item.audioTracks : technicalState.audioTracks,
+                bitRate: technicalState.bitRate,
+                fileSize: item.fileSize,
+                duration: item.duration
+            )
+            technicalSpecsSection(chips: chips)
+        }
+    }
+
+    @ViewBuilder
+    private func technicalSpecsSection(chips: [String]) -> some View {
+        if !chips.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L10n.tr("媒体规格"))
+                    .font(MacDesignTokens.Typography.sidebarSection)
+                    .foregroundStyle(theme.tertiaryText)
+                    .tracking(0.6)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                            Text(chip)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(theme.secondaryText)
+                                .padding(.horizontal, 11)
+                                .frame(height: 28)
+                                .background(theme.chipBackground, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .strokeBorder(theme.chipBorder, lineWidth: 0.8)
+                                }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func metadataChip(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 11, weight: .semibold))
@@ -920,6 +1021,47 @@ struct MacMediaDetailView: View {
             ? item.fileURL.path
             : (item.serverId ?? item.fileURL.path)
         return request.remotePath == expectedPath
+    }
+
+    private func resolvedHeroBackdrops(from summaryState: MacMediaDetailSummaryState) -> [URL] {
+        if let backdrops = summaryState.content?.backdropURLs, !backdrops.isEmpty {
+            return backdrops
+        }
+        if let localBackdrop = item.backdropURL {
+            return [localBackdrop]
+        }
+        return []
+    }
+
+    private func capabilityTags(
+        summaryState: MacMediaDetailSummaryState,
+        technicalState: MacMediaDetailTechnicalState
+    ) -> [String] {
+        MediaCapabilityTags.detailCapabilityBadges(
+            contentRating: summaryState.content?.contentRating ?? item.contentRating,
+            width: technicalState.videoWidth ?? item.videoWidth,
+            height: technicalState.videoHeight ?? item.videoHeight,
+            dynamicRange: technicalState.dynamicRange ?? item.dynamicRange,
+            audioTracks: technicalState.audioTracks.isEmpty ? item.audioTracks : technicalState.audioTracks,
+            fileName: [
+                item.originalFileName,
+                item.title,
+                item.fileURL.lastPathComponent,
+                technicalState.episodeFileNameHint
+            ]
+                .compactMap { $0 }
+                .joined(separator: " ")
+        )
+    }
+
+    private func shareSummaryText(from summaryState: MacMediaDetailSummaryState) -> String {
+        let title = displayTitle
+        let year = (summaryState.content?.year ?? item.year).map { " (\($0))" } ?? ""
+        let overview = displayOverview(summaryState: summaryState)
+        if let overview, !overview.isEmpty {
+            return "\(title)\(year)\n\(overview)"
+        }
+        return "\(title)\(year)"
     }
 
     private func displayOverview(summaryState: MacMediaDetailSummaryState) -> String? {
@@ -1289,6 +1431,126 @@ private struct MacEpisodeDownloadPicker: View {
         } else {
             episodes.forEach { selectedEpisodes[$0.id] = $0 }
         }
+    }
+}
+
+private struct MacHeroCarouselTaskKey: Equatable {
+    let urls: [URL]
+    let reduceMotion: Bool
+}
+
+private struct MacMediaDetailHeroBackdrop: View {
+    @Environment(\.macTheme) private var theme
+
+    let backdropURLs: [URL]
+    let fallbackPosterURL: URL?
+    let height: CGFloat
+    let reduceMotion: Bool
+
+    @State private var activeIndex = 0
+    @State private var loadedURLs: Set<URL> = []
+
+    private let carouselIntervalNanoseconds: UInt64 = 5_000_000_000
+
+    private var effectiveURLs: [URL] {
+        let raw = backdropURLs.isEmpty ? [fallbackPosterURL].compactMap { $0 } : backdropURLs
+        return raw.map { highResolutionArtworkURL(from: $0) }
+    }
+
+    var body: some View {
+        ZStack {
+            placeholderSurface
+
+            if !effectiveURLs.isEmpty {
+                carouselImages
+            }
+        }
+        .task(id: MacHeroCarouselTaskKey(urls: effectiveURLs, reduceMotion: reduceMotion)) {
+            activeIndex = 0
+            prefetchHeroImages(effectiveURLs)
+            guard !reduceMotion, effectiveURLs.count > 1 else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: carouselIntervalNanoseconds)
+                guard !Task.isCancelled, effectiveURLs.count > 1 else { break }
+                let nextIndex = (activeIndex + 1) % effectiveURLs.count
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.9)) {
+                    activeIndex = nextIndex
+                }
+            }
+        }
+        .onChange(of: reduceMotion) { _, reduced in
+            if reduced {
+                activeIndex = 0
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var carouselImages: some View {
+        let safeIndex = min(activeIndex, max(effectiveURLs.count - 1, 0))
+        ZStack {
+            ForEach(Array(effectiveURLs.enumerated()), id: \.offset) { index, url in
+                let isCurrent = index == safeIndex
+                let isAdjacent = effectiveURLs.count > 1 && index == (safeIndex + 1) % effectiveURLs.count
+                if isCurrent || isAdjacent || loadedURLs.contains(url) {
+                    KFImage(url)
+                        .onSuccess { _ in
+                            loadedURLs.insert(url)
+                        }
+                        .placeholder {
+                            if index == 0, let fallbackPosterURL {
+                                KFImage(fallbackPosterURL)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .blur(radius: 18)
+                            } else {
+                                placeholderSurface
+                            }
+                        }
+                        .loadTransition(.opacity, animation: reduceMotion ? nil : .linear(duration: 0.35))
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: height)
+                        .clipped()
+                        .opacity(isCurrent ? 1 : 0)
+                }
+            }
+        }
+    }
+
+    private var placeholderSurface: some View {
+        Rectangle()
+            .fill(theme.isDark ? Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255) : Color(red: 0xEB / 255, green: 0xE5 / 255, blue: 0xDA / 255))
+    }
+
+    private func prefetchHeroImages(_ urls: [URL]) {
+        guard urls.count > 1 else { return }
+        ImagePrefetcher(urls: urls).start()
+    }
+
+    private func highResolutionArtworkURL(from url: URL) -> URL {
+        guard url.path.contains("/Items/"),
+              (url.path.contains("/Images/Primary") || url.path.contains("/Images/Backdrop")),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+
+        var queryItems = components.queryItems ?? []
+        queryItems.removeAll { item in
+            item.name.caseInsensitiveCompare("maxHeight") == .orderedSame ||
+                item.name.caseInsensitiveCompare("maxWidth") == .orderedSame ||
+                item.name.caseInsensitiveCompare("quality") == .orderedSame
+        }
+        if url.path.contains("/Images/Backdrop") {
+            queryItems.append(URLQueryItem(name: "maxWidth", value: "1920"))
+            queryItems.append(URLQueryItem(name: "quality", value: "90"))
+        } else {
+            queryItems.append(URLQueryItem(name: "maxHeight", value: "1800"))
+            queryItems.append(URLQueryItem(name: "quality", value: "100"))
+        }
+        components.queryItems = queryItems
+        return components.url ?? url
     }
 }
 

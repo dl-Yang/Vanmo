@@ -70,3 +70,11 @@ enum MacLibrarySorting {
         }
     }
 }
+
+extension MediaItem {
+    var is4KVideo: Bool {
+        if let videoWidth, videoWidth >= 3600 { return true }
+        let source = (originalFileName ?? originalTitle ?? title).uppercased()
+        return source.contains("2160") || source.contains("4K") || source.contains("UHD")
+    }
+}

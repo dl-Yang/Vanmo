@@ -46,6 +46,15 @@ final class MacLibraryViewModel: ObservableObject {
     private var isRefreshingFolderPreviews = false
     /// 本轮 live 刷新是否改动了任一 folder preview / 结构，用于决定是否落盘。
     private var homeCacheDirtyThisRefresh = false
+    private var resolvedEpisodePosterCache: [UUID: URL?] = [:]
+    private var resolvedEpisodeBackdropCache: [UUID: URL?] = [:]
+    private var resolvedEpisodeLogoCache: [UUID: URL?] = [:]
+
+    private func invalidateEpisodeArtworkCache() {
+        resolvedEpisodePosterCache.removeAll()
+        resolvedEpisodeBackdropCache.removeAll()
+        resolvedEpisodeLogoCache.removeAll()
+    }
 
     var orderedEmbyConnections: [SavedConnection] {
         embyConnectionsById.values.sorted {
@@ -65,6 +74,187 @@ final class MacLibraryViewModel: ObservableObject {
 
     func connection(for folder: CollectionFolder) -> SavedConnection? {
         embyConnectionsById[folder.serverConnectionId] ?? scannedConnectionsById[folder.serverConnectionId]
+    }
+
+    func resolvedPortraitPosterURL(for item: MediaItem, in context: ModelContext?) -> URL? {
+        if item.mediaType != .tvEpisode {
+            return item.portraitPosterURL
+        }
+        if let seriesPoster = item.seriesPosterURL {
+            return seriesPoster
+        }
+        if let cached = resolvedEpisodePosterCache[item.id] {
+            return cached ?? item.portraitPosterURL
+        }
+        if let seriesId = item.seriesId,
+           let connectionId = item.sourceConnectionId {
+            for items in folderPreviews.values {
+                if let match = items.first(where: { $0.mediaType == .tvShow && $0.serverId == seriesId && $0.sourceConnectionId == connectionId }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = .some(url)
+                    return url
+                }
+            }
+            if let context {
+                let descriptor = FetchDescriptor<MediaItem>(
+                    predicate: #Predicate {
+                        $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+                    }
+                )
+                if let match = (try? context.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow && $0.posterURL != nil }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = .some(url)
+                    return url
+                }
+            }
+        }
+        if let showTitle = item.showTitle,
+           let connectionId = item.sourceConnectionId {
+            for items in scannedFolderPreviews.values {
+                if let match = items.first(where: { $0.showTitle == showTitle && $0.sourceConnectionId == connectionId && $0.posterURL != nil }),
+                   let url = match.posterURL {
+                    resolvedEpisodePosterCache[item.id] = .some(url)
+                    return url
+                }
+            }
+        }
+        resolvedEpisodePosterCache[item.id] = .some(nil)
+        return item.portraitPosterURL
+    }
+
+    func resolvedHeroBackdropURL(for item: MediaItem, in context: ModelContext?) -> URL? {
+        if let backdrop = item.backdropURL {
+            return backdrop
+        }
+        if let cached = resolvedEpisodeBackdropCache[item.id] {
+            return cached
+        }
+        if item.mediaType == .tvEpisode,
+           let seriesId = item.seriesId,
+           let connectionId = item.sourceConnectionId {
+            for items in folderPreviews.values {
+                if let match = items.first(where: { $0.mediaType == .tvShow && $0.serverId == seriesId && $0.sourceConnectionId == connectionId }),
+                   let url = match.backdropURL {
+                    resolvedEpisodeBackdropCache[item.id] = .some(url)
+                    return url
+                }
+            }
+            if let context {
+                let descriptor = FetchDescriptor<MediaItem>(
+                    predicate: #Predicate {
+                        $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+                    }
+                )
+                if let match = (try? context.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow && $0.backdropURL != nil }),
+                   let url = match.backdropURL {
+                    resolvedEpisodeBackdropCache[item.id] = .some(url)
+                    return url
+                }
+            }
+        }
+        resolvedEpisodeBackdropCache[item.id] = .some(nil)
+        return nil
+    }
+
+    func loadCachedBackdropURL(for item: MediaItem) async -> URL? {
+        if let syncBackdrop = resolvedHeroBackdropURL(for: item, in: modelContext) {
+            return syncBackdrop
+        }
+        let itemKey = MetadataCacheKey.from(item)
+        let seriesKey: MetadataCacheKey? = {
+            guard item.mediaType == .tvEpisode, let seriesId = item.seriesId else { return nil }
+            let seriesProbe = MediaItem(
+                title: item.showTitle ?? item.title,
+                fileURL: URL(string: "vanmo://series/\(seriesId)") ?? item.fileURL,
+                mediaType: .tvShow
+            )
+            seriesProbe.serverId = seriesId
+            seriesProbe.sourceConnectionId = item.sourceConnectionId
+            return MetadataCacheKey.from(seriesProbe)
+        }()
+
+        let cache = MetadataCache.shared
+        guard let rootDir = try? await cache.rootDirectoryURL() else {
+            return nil
+        }
+        if let record = await cache.load(for: itemKey),
+           let url = record.resolvedBackdropURL(rootDirectory: rootDir) {
+            return url
+        }
+        if let seriesKey,
+           let record = await cache.load(for: seriesKey),
+           let url = record.resolvedBackdropURL(rootDirectory: rootDir) {
+            return url
+        }
+        return nil
+    }
+
+    func resolvedLogoURL(for item: MediaItem, in context: ModelContext?) -> URL? {
+        if let logo = item.logoURL {
+            return logo
+        }
+        if let cached = resolvedEpisodeLogoCache[item.id] {
+            return cached
+        }
+        guard item.mediaType == .tvEpisode,
+              let seriesId = item.seriesId,
+              let connectionId = item.sourceConnectionId else {
+            return nil
+        }
+        for items in folderPreviews.values {
+            if let match = items.first(where: { $0.mediaType == .tvShow && $0.serverId == seriesId && $0.sourceConnectionId == connectionId }),
+               let url = match.logoURL {
+                resolvedEpisodeLogoCache[item.id] = .some(url)
+                return url
+            }
+        }
+        if let context {
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate {
+                    $0.serverId == seriesId && $0.sourceConnectionId == connectionId
+                }
+            )
+            if let match = (try? context.fetch(descriptor))?.first(where: { $0.mediaType == .tvShow && $0.logoURL != nil }),
+               let url = match.logoURL {
+                resolvedEpisodeLogoCache[item.id] = .some(url)
+                return url
+            }
+        }
+        resolvedEpisodeLogoCache[item.id] = .some(nil)
+        return nil
+    }
+
+    func loadCachedLogoURL(for item: MediaItem) async -> URL? {
+        if let syncLogo = resolvedLogoURL(for: item, in: modelContext) {
+            return syncLogo
+        }
+        let itemKey = MetadataCacheKey.from(item)
+        let seriesKey: MetadataCacheKey? = {
+            guard item.mediaType == .tvEpisode, let seriesId = item.seriesId else { return nil }
+            let seriesProbe = MediaItem(
+                title: item.showTitle ?? item.title,
+                fileURL: URL(string: "vanmo://series/\(seriesId)") ?? item.fileURL,
+                mediaType: .tvShow
+            )
+            seriesProbe.serverId = seriesId
+            seriesProbe.sourceConnectionId = item.sourceConnectionId
+            return MetadataCacheKey.from(seriesProbe)
+        }()
+
+        let cache = MetadataCache.shared
+        guard let rootDir = try? await cache.rootDirectoryURL() else {
+            return nil
+        }
+        if let record = await cache.load(for: itemKey),
+           let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            return url
+        }
+        if let seriesKey,
+           let record = await cache.load(for: seriesKey),
+           let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            return url
+        }
+        return nil
     }
 
     func isFolderPreviewLoaded(_ folder: CollectionFolder) -> Bool {
@@ -328,6 +518,7 @@ final class MacLibraryViewModel: ObservableObject {
         serverConnectionErrors[connectionId] = nil
 
         folderBookmarks.removeAll { $0.connectionId == connectionId }
+        invalidateEpisodeArtworkCache()
     }
 
     func reloadSectionItems(filter: MacLibraryFilter, section: MacSidebarSection) {
@@ -358,7 +549,10 @@ final class MacLibraryViewModel: ObservableObject {
         guard !embyConnections.isEmpty else {
             if !serverCollectionFolders.isEmpty { serverCollectionFolders = [:] }
             if !embyConnectionsById.isEmpty { embyConnectionsById = [:] }
-            if !folderPreviews.isEmpty { folderPreviews = [:] }
+            if !folderPreviews.isEmpty {
+                folderPreviews = [:]
+                invalidateEpisodeArtworkCache()
+            }
             if !folderTotalCounts.isEmpty { folderTotalCounts = [:] }
             if !serverConnectionErrors.isEmpty { serverConnectionErrors = [:] }
             await homeCollectionCache.clear()
@@ -610,6 +804,7 @@ final class MacLibraryViewModel: ObservableObject {
 
         if previewChanged {
             folderPreviews[key] = items
+            invalidateEpisodeArtworkCache()
         }
         if totalChanged {
             if let totalCount {
@@ -643,6 +838,7 @@ final class MacLibraryViewModel: ObservableObject {
             && lhs.episodeNumber == rhs.episodeNumber
             && lhs.mediaType == rhs.mediaType
             && posterPath(lhs.posterURL) == posterPath(rhs.posterURL)
+            && posterPath(lhs.backdropURL) == posterPath(rhs.backdropURL)
             && streamPath(lhs.fileURL) == streamPath(rhs.fileURL)
             && lhs.year == rhs.year
             && lhs.rating == rhs.rating
@@ -798,6 +994,7 @@ final class MacLibraryViewModel: ObservableObject {
         embyConnectionsById = restoredConnectionsById
         folderPreviews = restoredPreviewsByFolder
         folderTotalCounts = restoredTotalCountsByFolder
+        invalidateEpisodeArtworkCache()
         hasRestoredHomeCacheThisLaunch = true
 
         // 旧缓存缺 addedAt：把补齐后的顺序写回磁盘，避免下次启动再踩排序坑。
@@ -824,6 +1021,7 @@ final class MacLibraryViewModel: ObservableObject {
         item.seasonNumber = cache.seasonNumber
         item.episodeNumber = cache.episodeNumber
         item.posterURL = cache.posterURL
+        item.backdropURL = cache.backdropURL
         item.year = cache.year
         item.rating = cache.rating
         item.lastPlaybackPosition = cache.lastPlaybackPosition
@@ -879,6 +1077,7 @@ final class MacLibraryViewModel: ObservableObject {
             episodeNumber: item.episodeNumber,
             mediaType: item.mediaType.rawValue,
             posterURL: item.posterURL,
+            backdropURL: item.backdropURL,
             year: item.year,
             rating: item.rating,
             lastPlaybackPosition: item.lastPlaybackPosition,
@@ -923,6 +1122,7 @@ final class MacLibraryViewModel: ObservableObject {
             scannedConnectionsById = [:]
             scannedFolderPreviews = [:]
             scannedFolderTotalCounts = [:]
+            invalidateEpisodeArtworkCache()
             return
         }
 
@@ -983,6 +1183,7 @@ final class MacLibraryViewModel: ObservableObject {
         scannedConnectionsById = connectionsById
         scannedFolderPreviews = previewsByFolder
         scannedFolderTotalCounts = totalCountsByFolder
+        invalidateEpisodeArtworkCache()
         LibraryScanDebugLog.scan(
             "home platform=mac visibleConnections=\(foldersByConnection.count) movieRows=\(foldersByConnection.values.flatMap { $0 }.filter { $0.collectionType == .movies }.count) showRows=\(foldersByConnection.values.flatMap { $0 }.filter { $0.collectionType == .tvshows }.count)"
         )
@@ -1019,6 +1220,7 @@ final class MacLibraryViewModel: ObservableObject {
             guard let item = context.model(for: id) as? MediaItem, !item.isDeleted else { return nil }
             return item
         }
+        invalidateEpisodeArtworkCache()
     }
 
     private func loadHighlightSnapshot(in context: ModelContext) async throws -> InitialSnapshot {

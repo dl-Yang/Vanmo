@@ -270,6 +270,45 @@ struct MacCatGlassButtonStyle: ButtonStyle {
     }
 }
 
+// MARK: - Filter Pill
+
+struct MacLibraryFilterPill: View {
+    @Environment(\.macTheme) private var theme
+
+    let title: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if isSelected {
+                    MacPawDotIndicator(size: 9)
+                }
+                Text(title)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? theme.accentAmber : (isHovered ? theme.primaryText : theme.secondaryText))
+                    .lineLimit(1)
+            }
+            .padding(.leading, isSelected ? 9 : 11)
+            .padding(.trailing, 11)
+            .frame(height: 26)
+            .background(
+                isSelected ? theme.amberTintFill : (isHovered ? theme.surfaceGlass : theme.surfacePill),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(isSelected ? theme.strokeAmber : theme.strokeGlass, lineWidth: 0.8)
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
+}
+
 // MARK: - Glass Surface Helper
 
 extension View {

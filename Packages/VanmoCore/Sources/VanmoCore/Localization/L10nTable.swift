@@ -770,6 +770,8 @@ enum L10nTable {
         "标记失败": "Failed to update watched state",
         "正在画中画中播放": "Playing in Picture in Picture",
         "上一集": "Previous",
+        "上一页": "Previous page",
+        "下一页": "Next page",
         "清除片头标记": "Clear intro mark",
         "已清除片头标记": "Intro mark cleared",
         "仅支持音频输出或系统屏幕镜像": "Audio output or system screen mirroring only",

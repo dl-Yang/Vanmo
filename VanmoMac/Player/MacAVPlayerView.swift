@@ -233,17 +233,26 @@ struct MacAVPlayerView: NSViewRepresentable {
     let player: AVPlayer
     let videoGravity: AVLayerVideoGravity
     let configureRevision: UInt64
-    let pictureInPicture: MacAVPictureInPictureController
+    let pictureInPicture: MacAVPictureInPictureController?
+    var allowsPictureInPicture: Bool = true
 
     func makeNSView(context: Context) -> MacAVPlayerLayerNSView {
         let view = MacAVPlayerLayerNSView()
-        view.attach(player: player, videoGravity: videoGravity, pictureInPicture: pictureInPicture)
+        view.attach(
+            player: player,
+            videoGravity: videoGravity,
+            pictureInPicture: allowsPictureInPicture ? pictureInPicture : nil
+        )
         return view
     }
 
     func updateNSView(_ nsView: MacAVPlayerLayerNSView, context: Context) {
         _ = configureRevision
-        nsView.attach(player: player, videoGravity: videoGravity, pictureInPicture: pictureInPicture)
+        nsView.attach(
+            player: player,
+            videoGravity: videoGravity,
+            pictureInPicture: allowsPictureInPicture ? pictureInPicture : nil
+        )
     }
 
     static func dismantleNSView(_ nsView: MacAVPlayerLayerNSView, coordinator: ()) {
@@ -272,7 +281,7 @@ final class MacAVPlayerLayerNSView: NSView {
     func attach(
         player: AVPlayer,
         videoGravity: AVLayerVideoGravity,
-        pictureInPicture: MacAVPictureInPictureController
+        pictureInPicture: MacAVPictureInPictureController?
     ) {
         ensurePlayerLayerMounted()
         if playerLayer.player !== player {
@@ -281,9 +290,12 @@ final class MacAVPlayerLayerNSView: NSView {
         if playerLayer.videoGravity != videoGravity {
             playerLayer.videoGravity = videoGravity
         }
+        if pictureInPicture == nil, let previousPiP = boundPictureInPicture {
+            previousPiP.tearDown(ifObserving: playerLayer)
+        }
         boundPictureInPicture = pictureInPicture
         updateLayerFrame()
-        pictureInPicture.configure(with: playerLayer)
+        pictureInPicture?.configure(with: playerLayer)
     }
 
     func detach() {

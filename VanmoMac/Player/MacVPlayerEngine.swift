@@ -68,6 +68,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
 
     private(set) var player: VPlayer
     private var configSignature: EngineConfigSignature
+    private var isPictureInPictureAllowed: Bool
     private var scaleMode: VideoScaleMode = .fit
     private var volumeValue: Float = 0.7
 
@@ -104,10 +105,18 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private var performanceDidLogFirstFrame = false
 #endif
 
-    override init() {
+    init(pictureInPictureAllowed: Bool = true) {
         let signature = Self.currentSignature()
         self.configSignature = signature
-        self.player = VPlayer(configuration: Self.makeConfiguration(signature: signature, scaleMode: .fit, volume: 0.7))
+        self.isPictureInPictureAllowed = pictureInPictureAllowed
+        self.player = VPlayer(
+            configuration: Self.makeConfiguration(
+                signature: signature,
+                scaleMode: .fit,
+                volume: 0.7,
+                pictureInPictureAllowed: pictureInPictureAllowed
+            )
+        )
         super.init()
         subscribeToPlayer(player)
     }
@@ -394,6 +403,26 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         }
     }
 
+    func setPictureInPictureAllowed(_ allowed: Bool) {
+        isPictureInPictureAllowed = allowed
+        if allowed {
+            if player.pictureInPicture == nil, AVPictureInPictureController.isPictureInPictureSupported() {
+                player.enablePictureInPicture(.enabled)
+                bindPictureInPicture(on: player)
+            } else if let coordinator = player.pictureInPicture {
+                coordinator.canStartAutomaticallyFromInline = true
+                pictureInPicturePossibleSubject.send(coordinator.isPossible)
+            }
+        } else if let coordinator = player.pictureInPicture {
+            coordinator.canStartAutomaticallyFromInline = false
+            if coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true {
+                coordinator.stop()
+            }
+            resetPictureInPictureState()
+            pictureInPicturePossibleSubject.send(false)
+        }
+    }
+
     func setVolume(_ value: Float) {
         volumeValue = min(max(value, 0), 1)
         player.setVolume(volumeValue)
@@ -526,7 +555,8 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
                     signature: desired,
                     scaleMode: scaleMode,
                     volume: volumeValue,
-                    startPosition: startPosition
+                    startPosition: startPosition,
+                    pictureInPictureAllowed: isPictureInPictureAllowed
                 )
             )
             player = nextPlayer
@@ -535,8 +565,8 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         } else {
             await player.stop()
             if let coordinator = player.pictureInPicture {
-                coordinator.canStartAutomaticallyFromInline = true
-                let isActive = coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true
+                coordinator.canStartAutomaticallyFromInline = isPictureInPictureAllowed
+                let isActive = isPictureInPictureAllowed && (coordinator.isActive || coordinator.controller?.isPictureInPictureActive == true)
                 pictureInPictureActiveSubject.send(isActive)
                 pictureInPicturePossibleSubject.send(coordinator.isPossible)
                 if isActive {
@@ -1008,6 +1038,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             guard seconds.isFinite else { return }
             if !hasRenderedVideoFrame, stateSubject.value == .playing, seconds > 0.05 {
                 hasRenderedVideoFrame = true
+                surfaceSyncSubject.send(surfaceSyncSubject.value &+ 1)
             }
             if let expected = expectedInitialPosition, seconds >= expected - 1.0 {
                 expectedInitialPosition = nil
@@ -1204,7 +1235,8 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         signature: EngineConfigSignature,
         scaleMode: VideoScaleMode,
         volume: Float,
-        startPosition: Double? = nil
+        startPosition: Double? = nil,
+        pictureInPictureAllowed: Bool = true
     ) -> PlayerConfiguration {
         var config = PlayerConfiguration.default
         config.startPosition = startPosition
@@ -1225,7 +1257,13 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             passthrough: .off,
             session: AudioSessionConfiguration(policy: .moviePlayback)
         )
-        config.pictureInPicture = AVPictureInPictureController.isPictureInPictureSupported() ? .enabled : .default
+        config.pictureInPicture = (pictureInPictureAllowed && AVPictureInPictureController.isPictureInPictureSupported())
+            ? .enabled
+            : PictureInPictureConfiguration(
+                isEnabled: false,
+                startsAutomaticallyFromInline: false,
+                prohibitsBackgroundAudio: true
+            )
         config.timeUpdateInterval = 0.1
         return config
     }
