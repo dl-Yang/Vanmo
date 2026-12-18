@@ -51,3 +51,5 @@ Thumbs.db
 fig/
 prompt/
 /tem
+
+__pycache__/
