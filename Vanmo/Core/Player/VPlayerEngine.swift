@@ -72,6 +72,8 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     private var eventTask: Task<Void, Never>?
     private var pipTask: Task<Void, Never>?
     private var stopTask: Task<Void, Never>?
+    private var subtitleAnimationTask: Task<Void, Never>?
+    private var subtitleAnimationToken = UUID()
     private var loadGeneration: UInt64 = 0
     private var configuredStartPosition: Double?
     private var expectedInitialPosition: Double?
@@ -120,6 +122,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     deinit {
         eventTask?.cancel()
         pipTask?.cancel()
+        subtitleAnimationTask?.cancel()
     }
 
     // MARK: - Surface & PiP Access
@@ -285,6 +288,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         embeddedTrackMap = [:]
         externalTrackMap = [:]
         activeExternalSubtitleID = nil
+        cancelSubtitleAnimationPolling()
         subtitleContentSubject.send(nil)
         cacheSpanSubject.send(.empty)
 
@@ -370,12 +374,14 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         player.play()
         enforcePictureInPicturePolicy()
         stateSubject.send(.playing)
+        refreshSubtitles(at: player.currentTime)
     }
 
     func pause() {
         VanmoLogger.player.info("[VPlayerEngine] pause()")
         player.pause()
         stateSubject.send(.paused)
+        cancelSubtitleAnimationPolling()
     }
 
     func seek(to time: CMTime) async {
@@ -437,6 +443,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         currentTimeSubject.send(.zero)
         durationSubject.send(.zero)
         cacheSpanSubject.send(.empty)
+        cancelSubtitleAnimationPolling()
         subtitleContentSubject.send(nil)
 
         let instance = player
@@ -510,6 +517,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     func selectSubtitleTrack(index: Int?) async {
         activeExternalSubtitleID = nil
         guard let index else {
+            cancelSubtitleAnimationPolling()
             try? await player.selectSubtitleTrack(nil)
             subtitleContentSubject.send(nil)
             return
@@ -518,28 +526,56 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             _ = await availableSubtitleTracks()
         }
         guard let trackID = embeddedTrackMap[index] else { return }
+        let targetGeneration = loadGeneration
+        let targetPlayer = player
         do {
-            try await player.selectSubtitleTrack(trackID)
-            player.setSubtitleDelay(lastSubtitleDelay)
-            refreshSubtitles(at: player.currentTime)
+            try await targetPlayer.selectSubtitleTrack(trackID)
+            guard loadGeneration == targetGeneration, player === targetPlayer else { return }
+            targetPlayer.setSubtitleDelay(lastSubtitleDelay)
+            refreshSubtitles(at: targetPlayer.currentTime)
         } catch {
+            if loadGeneration == targetGeneration, player === targetPlayer {
+                cancelSubtitleAnimationPolling()
+            }
             VanmoLogger.subtitle.error("[VPlayerEngine] selectSubtitleTrack failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     func selectExternalSubtitle(url: URL, delay: TimeInterval) async throws {
-        player.clearExternalSubtitles()
-        let trackID = try await player.loadExternalSubtitle(url: url)
-        activeExternalSubtitleID = trackID
-        lastSubtitleDelay = delay
-        player.setSubtitleDelay(delay)
-        SubtitleFontRegistry.shared.register(player.subtitleFonts)
-        refreshSubtitles(at: player.currentTime)
-        VanmoLogger.subtitle.info("[VPlayerEngine] external subtitle loaded: \(url.lastPathComponent, privacy: .public)")
+        cancelSubtitleAnimationPolling()
+        let targetGeneration = loadGeneration
+        let targetPlayer = player
+        targetPlayer.clearExternalSubtitles()
+        do {
+            let trackID = try await targetPlayer.loadExternalSubtitle(url: url)
+            guard loadGeneration == targetGeneration, player === targetPlayer else {
+                targetPlayer.clearExternalSubtitles()
+                return
+            }
+            activeExternalSubtitleID = trackID
+            lastSubtitleDelay = delay
+            targetPlayer.setSubtitleDelay(delay)
+            SubtitleFontRegistry.shared.register(targetPlayer.subtitleFonts)
+            refreshSubtitles(at: targetPlayer.currentTime)
+            VanmoLogger.subtitle.info("[VPlayerEngine] external subtitle loaded: \(url.lastPathComponent, privacy: .public)")
+        } catch {
+            if loadGeneration == targetGeneration, player === targetPlayer {
+                activeExternalSubtitleID = nil
+                subtitleContentSubject.send(nil)
+            }
+            let message = VPlayerSubtitleErrorMessage.localizedDescription(for: error)
+            VanmoLogger.subtitle.error("[VPlayerEngine] external subtitle failed: \(message, privacy: .public)")
+            throw NSError(
+                domain: "com.vanmo.vplayer.subtitle",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: message]
+            )
+        }
     }
 
     func clearExternalSubtitle() {
         activeExternalSubtitleID = nil
+        cancelSubtitleAnimationPolling()
         player.clearExternalSubtitles()
         subtitleContentSubject.send(nil)
     }
@@ -720,9 +756,16 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             if stateSubject.value != mapped {
                 stateSubject.send(mapped)
             }
+            if mapped == .playing {
+                refreshSubtitles(at: player.currentTime)
+            } else {
+                cancelSubtitleAnimationPolling()
+            }
         case .ended:
+            cancelSubtitleAnimationPolling()
             stateSubject.send(.ended)
         case .failed(let error):
+            cancelSubtitleAnimationPolling()
             latestErrorMessage = error.localizedDescription
             VanmoLogger.player.error("[VPlayerEngine] playback failed: \(String(describing: error), privacy: .public)")
             stateSubject.send(.error(error.localizedDescription))
@@ -826,6 +869,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 
     private func refreshSubtitles(at seconds: Double) {
         guard player.selectedSubtitleTrack != nil else {
+            cancelSubtitleAnimationPolling()
             if subtitleContentSubject.value != nil {
                 subtitleContentSubject.send(nil)
             }
@@ -836,6 +880,66 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         if mapped != subtitleContentSubject.value {
             subtitleContentSubject.send(mapped)
         }
+        updateSubtitleAnimationPolling(events: events, seconds: seconds)
+    }
+
+    private func updateSubtitleAnimationPolling(events: [SubtitleEvent], seconds: Double) {
+        let interval = VPlayerSubtitleOverlay.refreshInterval(
+            events: events,
+            isPlaying: stateSubject.value == .playing,
+            position: seconds - player.subtitleDelay
+        )
+        if interval == VPlayerSubtitleOverlay.animationRefreshIntervalNs {
+            startSubtitleAnimationPollingIfNeeded()
+        } else {
+            cancelSubtitleAnimationPolling()
+        }
+    }
+
+    private func startSubtitleAnimationPollingIfNeeded() {
+        guard subtitleAnimationTask == nil else { return }
+        let targetPlayer = player
+        let generation = loadGeneration
+        let token = UUID()
+        subtitleAnimationToken = token
+        subtitleAnimationTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: VPlayerSubtitleOverlay.animationRefreshIntervalNs)
+                guard !Task.isCancelled,
+                      let self,
+                      self.subtitleAnimationToken == token,
+                      self.loadGeneration == generation,
+                      self.player === targetPlayer,
+                      self.stateSubject.value == .playing,
+                      targetPlayer.selectedSubtitleTrack != nil else {
+                    break
+                }
+                let now = targetPlayer.currentTime
+                guard now.isFinite else { continue }
+                let events = targetPlayer.subtitles(at: now)
+                let mapped = VPlayerSubtitleMapper.map(events)
+                if mapped != self.subtitleContentSubject.value {
+                    self.subtitleContentSubject.send(mapped)
+                }
+                let nextInterval = VPlayerSubtitleOverlay.refreshInterval(
+                    events: events,
+                    isPlaying: true,
+                    position: now - targetPlayer.subtitleDelay
+                )
+                if nextInterval != VPlayerSubtitleOverlay.animationRefreshIntervalNs {
+                    break
+                }
+            }
+            if let self, self.subtitleAnimationToken == token {
+                self.subtitleAnimationTask = nil
+            }
+        }
+    }
+
+    private func cancelSubtitleAnimationPolling() {
+        subtitleAnimationToken = UUID()
+        subtitleAnimationTask?.cancel()
+        subtitleAnimationTask = nil
     }
 
     private static func currentSignature() -> EngineConfigSignature {

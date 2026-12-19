@@ -4,20 +4,28 @@ import Combine
 import CoreImage
 import UIKit
 import VanmoCore
+import VPlayerTypes
 
 struct SubtitleContent: Equatable {
     var text: String?
     var attributedText: NSAttributedString?
     var image: UIImage?
     var placement: SubtitlePlacement?
+    var vplayerEvents: [VPlayerTypes.SubtitleEvent]?
 
-    var isEmpty: Bool { text == nil && attributedText == nil && image == nil }
+    var isEmpty: Bool {
+        text == nil
+            && attributedText == nil
+            && image == nil
+            && (vplayerEvents?.isEmpty ?? true)
+    }
 
     static func == (lhs: SubtitleContent, rhs: SubtitleContent) -> Bool {
         lhs.text == rhs.text
             && attributedTextEquals(lhs.attributedText, rhs.attributedText)
             && lhs.image === rhs.image
             && lhs.placement == rhs.placement
+            && lhs.vplayerEvents == rhs.vplayerEvents
     }
 
     private static func attributedTextEquals(_ lhs: NSAttributedString?, _ rhs: NSAttributedString?) -> Bool {
@@ -53,12 +61,12 @@ struct SubtitlePlacement: Equatable {
 }
 
 protocol PlayerEngine: AnyObject {
-    var statePublisher: AnyPublisher<PlaybackState, Never> { get }
+    var statePublisher: AnyPublisher<VanmoCore.PlaybackState, Never> { get }
     var currentTimePublisher: AnyPublisher<CMTime, Never> { get }
     var durationPublisher: AnyPublisher<CMTime, Never> { get }
     var cacheSpanPublisher: AnyPublisher<MediaCacheSpan, Never> { get }
 
-    var state: PlaybackState { get }
+    var state: VanmoCore.PlaybackState { get }
     var currentTime: CMTime { get }
     var duration: CMTime { get }
     var playbackRate: Float { get set }
@@ -71,8 +79,8 @@ protocol PlayerEngine: AnyObject {
 
     func selectAudioTrack(index: Int) async
     func selectSubtitleTrack(index: Int?) async
-    func availableAudioTracks() async -> [AudioTrackInfo]
-    func availableSubtitleTracks() async -> [SubtitleTrackInfo]
+    func availableAudioTracks() async -> [VanmoCore.AudioTrackInfo]
+    func availableSubtitleTracks() async -> [VanmoCore.SubtitleTrackInfo]
 
     var subtitleContentPublisher: AnyPublisher<SubtitleContent?, Never> { get }
     var hasRenderedFramePublisher: AnyPublisher<Bool, Never> { get }
@@ -357,7 +365,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
     private var currentVolume: Float = 1.0
     private var usesAmbientAudioSession = false
 
-    private let stateSubject = CurrentValueSubject<PlaybackState, Never>(.idle)
+    private let stateSubject = CurrentValueSubject<VanmoCore.PlaybackState, Never>(.idle)
     private let currentTimeSubject = CurrentValueSubject<CMTime, Never>(.zero)
     private let durationSubject = CurrentValueSubject<CMTime, Never>(.zero)
     private let cacheSpanSubject = CurrentValueSubject<MediaCacheSpan, Never>(.empty)
@@ -374,14 +382,14 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
     private var performanceDidLogFirstFrame = false
 #endif
 
-    var statePublisher: AnyPublisher<PlaybackState, Never> { stateSubject.eraseToAnyPublisher() }
+    var statePublisher: AnyPublisher<VanmoCore.PlaybackState, Never> { stateSubject.eraseToAnyPublisher() }
     var currentTimePublisher: AnyPublisher<CMTime, Never> { currentTimeSubject.eraseToAnyPublisher() }
     var durationPublisher: AnyPublisher<CMTime, Never> { durationSubject.eraseToAnyPublisher() }
     var cacheSpanPublisher: AnyPublisher<MediaCacheSpan, Never> { cacheSpanSubject.eraseToAnyPublisher() }
     var subtitleContentPublisher: AnyPublisher<SubtitleContent?, Never> { subtitleContentSubject.eraseToAnyPublisher() }
     var hasRenderedFramePublisher: AnyPublisher<Bool, Never> { hasRenderedFrameSubject.eraseToAnyPublisher() }
 
-    var state: PlaybackState { stateSubject.value }
+    var state: VanmoCore.PlaybackState { stateSubject.value }
     var currentTime: CMTime { currentTimeSubject.value }
     var duration: CMTime { durationSubject.value }
 
@@ -681,12 +689,12 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         }
     }
 
-    func availableAudioTracks() async -> [AudioTrackInfo] {
+    func availableAudioTracks() async -> [VanmoCore.AudioTrackInfo] {
         guard let group = try? await playerItem?.asset.loadMediaSelectionGroup(for: .audible) else {
             return []
         }
         return group.options.enumerated().map { index, option in
-            AudioTrackInfo(
+            VanmoCore.AudioTrackInfo(
                 id: index,
                 language: option.locale?.languageCode,
                 title: option.displayName,
@@ -696,12 +704,12 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         }
     }
 
-    func availableSubtitleTracks() async -> [SubtitleTrackInfo] {
+    func availableSubtitleTracks() async -> [VanmoCore.SubtitleTrackInfo] {
         guard let group = try? await playerItem?.asset.loadMediaSelectionGroup(for: .legible) else {
             return []
         }
         return group.options.enumerated().map { index, option in
-            SubtitleTrackInfo(
+            VanmoCore.SubtitleTrackInfo(
                 id: index,
                 language: option.locale?.languageCode,
                 title: option.displayName,

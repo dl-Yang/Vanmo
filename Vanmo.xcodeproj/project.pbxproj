@@ -21,6 +21,7 @@
 		0A95157B703B08C4B2DDF526 /* AddConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9AEA12D55448D2043E54EEB /* AddConnectionView.swift */; };
 		0B0AEF68D90DEA3C7446F33F /* DownloadLiveActivityBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AF19AE215CA81F744801398 /* DownloadLiveActivityBridge.swift */; };
 		0B821EA8D2E7A82B5251135E /* MacDownloadHeroOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149F2A81004A791E14F857A2 /* MacDownloadHeroOverlay.swift */; };
+		0C2A09C2ED65FA82ACC3C6EF /* VPlayerSubtitleOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC724931714EC66E56DF3CED /* VPlayerSubtitleOverlay.swift */; };
 		0FF17D988CF0CB2C99AB934A /* MacConnectionTypeGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52AB4C935BD3532632AE099A /* MacConnectionTypeGroups.swift */; };
 		131A26795F0009A0306965FB /* webdav.png in Resources */ = {isa = PBXBuildFile; fileRef = 60323ABED836DC766B05A32F /* webdav.png */; };
 		14EA1A3581D94AF5E0C7B3B6 /* PlayerEngineFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4927542CA0B0CB1C801B7104 /* PlayerEngineFactory.swift */; };
@@ -35,6 +36,7 @@
 		2085FE59C948EB8401962BB3 /* LoadingIndicatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93DD4CC4AACCD7945E2FA3F /* LoadingIndicatorView.swift */; };
 		21156474DADE809BFC7E4AF3 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86D3F3AD3CCD5F63E8C40925 /* EmptyStateView.swift */; };
 		25D8FD991949077AE1C99852 /* MacMediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525103842B302272BB888AAD /* MacMediaDetailView.swift */; };
+		27928118BA7A206976EDEFD3 /* VPlayerSubtitleOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC724931714EC66E56DF3CED /* VPlayerSubtitleOverlay.swift */; };
 		286D8E50576F55EF250F15FA /* yandexDisk.png in Resources */ = {isa = PBXBuildFile; fileRef = C89DCC7A230E360B69645C74 /* yandexDisk.png */; };
 		2A2B6EB9673A6E70E8E26511 /* MacConnectionsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E30E7D0BFDB02BE5CD1DF7A0 /* MacConnectionsViewModel.swift */; };
 		2A402C34049B43CAABC0F0B6 /* aliyunDrive.png in Resources */ = {isa = PBXBuildFile; fileRef = 4B66D66010D55C24223DFAAD /* aliyunDrive.png */; };
@@ -382,6 +384,7 @@
 		C9AEA12D55448D2043E54EEB /* AddConnectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddConnectionView.swift; sourceTree = "<group>"; };
 		CB50A9840B362764031D0025 /* TrackSelectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackSelectorView.swift; sourceTree = "<group>"; };
 		CBDDB46BD212A7DB301BC1BC /* OAuthPresentationContextProvider+AppKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OAuthPresentationContextProvider+AppKit.swift"; sourceTree = "<group>"; };
+		CC724931714EC66E56DF3CED /* VPlayerSubtitleOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VPlayerSubtitleOverlay.swift; sourceTree = "<group>"; };
 		CEB926F219094145468942FF /* MacConnectionsBrowseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConnectionsBrowseView.swift; sourceTree = "<group>"; };
 		CEE700D28A4ECA3CBDBFB25A /* FavoritesStackedCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesStackedCard.swift; sourceTree = "<group>"; };
 		CF16999E0012B66EF9F16C3F /* Color+Vanmo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Color+Vanmo.swift"; sourceTree = "<group>"; };
@@ -751,6 +754,7 @@
 				2E62860E3F1CBFF413348E1C /* MediaTitleLogoView.swift */,
 				B7719C17F340864CF4664CC1 /* PosterCard.swift */,
 				EC6ABD1126A2D309D76CC059 /* RatingBadge.swift */,
+				CC724931714EC66E56DF3CED /* VPlayerSubtitleOverlay.swift */,
 			);
 			path = Components;
 			sourceTree = "<group>";
@@ -1407,6 +1411,7 @@
 				82A6214ECC9D160B2CE13F35 /* OAuthPresentationContextProvider+AppKit.swift in Sources */,
 				A17768B5973A99EA8C404A71 /* VPlayerByteSourceAdapter.swift in Sources */,
 				75DBACE9ED42A88D680E12EC /* VPlayerMediaProbeProvider.swift in Sources */,
+				27928118BA7A206976EDEFD3 /* VPlayerSubtitleOverlay.swift in Sources */,
 				1E735018D241A079551DD36F /* VPlayerVideoThumbnailExtractor.swift in Sources */,
 				F9BB730433AB44FF7F5CAEC4 /* VanmoMacApp.swift in Sources */,
 				88E750269A98FD2012533948 /* VanmoMacRootView.swift in Sources */,
@@ -1492,6 +1497,7 @@
 				AD11EF1D2229D53EC64E64A7 /* VPlayerEngine.swift in Sources */,
 				08BBBD76E4DBFC5BC485C93D /* VPlayerMediaProbeProvider.swift in Sources */,
 				53261065384F32E3BA61E507 /* VPlayerSubtitleMapper.swift in Sources */,
+				0C2A09C2ED65FA82ACC3C6EF /* VPlayerSubtitleOverlay.swift in Sources */,
 				2A43B7ABEB9CA37FF075FF5E /* VPlayerVideoThumbnailExtractor.swift in Sources */,
 				3CBDFA6CC2E597136D0A5676 /* VanmoApp.swift in Sources */,
 				8BB64D8644EE2B2352FB49BC /* View+Extensions.swift in Sources */,

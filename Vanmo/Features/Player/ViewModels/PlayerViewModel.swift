@@ -160,6 +160,7 @@ final class PlayerViewModel: ObservableObject {
     private var subtitleDiscoveryTask: Task<Void, Never>?
     private var externalSubtitleCueTask: Task<Void, Never>?
     private var mediaGeneration: UInt64 = 0
+    private var subtitleSelectionGeneration: UInt64 = 0
     private var seekRequestGeneration: UInt64 = 0
     /// 与 `seekRequestGeneration` 对齐后才采纳引擎时间，避免被取消的 seek 把进度写回去。
     private var clockGateGeneration: UInt64 = 0
@@ -613,6 +614,7 @@ final class PlayerViewModel: ObservableObject {
 
     func promoteToFullScreen() {
         guard isInlinePreview else { return }
+        subtitleStyle = SubtitleStylePreferences.load()
         presentationMode = .fullScreen
         setMuted(false)
         applyAudioAndPiPPolicyToEngine()
@@ -976,6 +978,7 @@ final class PlayerViewModel: ObservableObject {
         currentSubtitleContent = nil
         activeExternalSubtitleID = nil
         activeEngineExternalSubtitleID = nil
+        subtitleSelectionGeneration &+= 1
         externalSubtitleTracks = []
         onlineSubtitleResults = []
         onlineSubtitleStatusMessage = nil
@@ -2019,9 +2022,21 @@ final class PlayerViewModel: ObservableObject {
 
     func selectSubtitleTrack(_ index: Int?) {
         VanmoLogger.player.info("[PlayerVM] selectSubtitleTrack: index=\(String(describing: index))")
-        config.selectedSubtitleTrack = index
-        persistSubtitlePreference(for: index)
-        Task { await applySubtitleSelection(index) }
+        let generation = mediaGeneration
+        subtitleSelectionGeneration &+= 1
+        let selectionGeneration = subtitleSelectionGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let applied = await self.applySubtitleSelection(
+                index,
+                generation: generation,
+                selectionGeneration: selectionGeneration
+            )
+            guard applied,
+                  self.isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return }
+            self.config.selectedSubtitleTrack = index
+            self.persistSubtitlePreference(for: index)
+        }
     }
 
     func searchOnlineSubtitles() {
@@ -2098,67 +2113,89 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
     private func applySubtitleSelection(
         _ index: Int?,
-        generation: UInt64? = nil
-    ) async {
-        guard isCurrentMediaGeneration(generation) else { return }
+        generation: UInt64? = nil,
+        selectionGeneration: UInt64? = nil
+    ) async -> Bool {
+        guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
         guard let index else {
             activeExternalSubtitleID = nil
             activeEngineExternalSubtitleID = nil
             currentSubtitleContent = nil
             await externalSubtitleManager.clear()
-            guard isCurrentMediaGeneration(generation) else { return }
+            guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
             (engine as? VPlayerEngine)?.clearExternalSubtitle()
             await engine.selectSubtitleTrack(index: nil)
-            return
+            return true
         }
 
-        guard let track = subtitleTracks.first(where: { $0.id == index }) else { return }
+        guard let track = subtitleTracks.first(where: { $0.id == index }) else { return false }
         if let fileURL = track.fileURL, !track.isEmbedded {
             do {
                 await engine.selectSubtitleTrack(index: nil)
-                guard isCurrentMediaGeneration(generation) else { return }
+                guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                 if let vpEngine = engine as? VPlayerEngine {
                     await externalSubtitleManager.clear()
-                    guard isCurrentMediaGeneration(generation) else { return }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                     try await vpEngine.selectExternalSubtitle(url: fileURL, delay: config.subtitleDelay)
-                    guard isCurrentMediaGeneration(generation) else { return }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        vpEngine.clearExternalSubtitle()
+                        return false
+                    }
                     activeExternalSubtitleID = nil
                     activeEngineExternalSubtitleID = track.id
+                    return true
                 } else {
                     if SubtitleFormat.detect(from: fileURL).isRichTextFormat {
                         throw SubtitleError.assRenderingUnavailable
                     }
                     try await externalSubtitleManager.load(from: fileURL)
-                    guard isCurrentMediaGeneration(generation) else { return }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        await externalSubtitleManager.clear()
+                        return false
+                    }
                     await externalSubtitleManager.setDelay(config.subtitleDelay)
-                    guard isCurrentMediaGeneration(generation) else { return }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        await externalSubtitleManager.clear()
+                        return false
+                    }
                     activeExternalSubtitleID = track.id
                     activeEngineExternalSubtitleID = nil
                     updateExternalSubtitle(at: currentTime)
+                    return true
                 }
             } catch {
-                guard isCurrentMediaGeneration(generation) else { return }
+                guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                 VanmoLogger.subtitle.error("[PlayerVM] Failed to load external subtitle: \(error.localizedDescription)")
                 activeExternalSubtitleID = nil
                 activeEngineExternalSubtitleID = nil
                 currentSubtitleContent = nil
+                config.selectedSubtitleTrack = nil
+                onlineSubtitleStatusMessage = error.localizedDescription
                 showNotice(title: L10n.tr("字幕不可用"), message: error.localizedDescription)
+                return false
             }
         } else {
             activeExternalSubtitleID = nil
             activeEngineExternalSubtitleID = nil
             currentSubtitleContent = nil
             await externalSubtitleManager.clear()
-            guard isCurrentMediaGeneration(generation) else { return }
+            guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
             (engine as? VPlayerEngine)?.clearExternalSubtitle()
             await engine.selectSubtitleTrack(index: index)
+            return true
         }
     }
 
     private func isCurrentMediaGeneration(_ generation: UInt64?) -> Bool {
         generation == nil || generation == mediaGeneration
+    }
+
+    private func isCurrentSubtitleSelection(_ selectionGeneration: UInt64?, mediaGeneration: UInt64?) -> Bool {
+        isCurrentMediaGeneration(mediaGeneration)
+            && (selectionGeneration == nil || selectionGeneration == self.subtitleSelectionGeneration)
     }
 
     private func nextExternalSubtitleID() -> Int {
@@ -2180,12 +2217,18 @@ final class PlayerViewModel: ObservableObject {
         case .off:
             VanmoLogger.player.info("[PlayerVM] applyPreferredSubtitle: restoring saved selection (off)")
             config.selectedSubtitleTrack = nil
-            await applySubtitleSelection(nil, generation: generation)
+            subtitleSelectionGeneration &+= 1
+            let selectionGeneration = subtitleSelectionGeneration
+            await applySubtitleSelection(nil, generation: generation, selectionGeneration: selectionGeneration)
             return
         case .track(let savedIndex):
             VanmoLogger.player.info("[PlayerVM] applyPreferredSubtitle: restoring saved track index=\(savedIndex)")
-            config.selectedSubtitleTrack = savedIndex
-            await applySubtitleSelection(savedIndex, generation: generation)
+            subtitleSelectionGeneration &+= 1
+            let selectionGeneration = subtitleSelectionGeneration
+            if await applySubtitleSelection(savedIndex, generation: generation, selectionGeneration: selectionGeneration),
+               isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) {
+                config.selectedSubtitleTrack = savedIndex
+            }
             return
         case .none:
             break
@@ -2208,8 +2251,12 @@ final class PlayerViewModel: ObservableObject {
         }
 
         VanmoLogger.player.info("[PlayerVM] applyPreferredSubtitle: auto-selecting index=\(preferredIndex) for '\(self.subtitlePreferredLanguage)'")
-        config.selectedSubtitleTrack = preferredIndex
-        await applySubtitleSelection(preferredIndex, generation: generation)
+        subtitleSelectionGeneration &+= 1
+        let selectionGeneration = subtitleSelectionGeneration
+        if await applySubtitleSelection(preferredIndex, generation: generation, selectionGeneration: selectionGeneration),
+           isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) {
+            config.selectedSubtitleTrack = preferredIndex
+        }
     }
 
     private enum SavedSubtitleSelection {

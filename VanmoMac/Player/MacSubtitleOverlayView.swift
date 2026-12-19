@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import VanmoCore
+import VPlayerTypes
 
 struct MacSubtitlePlacement: Equatable {
     enum Vertical: Equatable {
@@ -30,8 +31,14 @@ struct MacSubtitleContent: Equatable {
     var image: NSImage?
     var placement: MacSubtitlePlacement?
     var bitmapMetadata: MacBitmapSubtitleMetadata?
+    var vplayerEvents: [SubtitleEvent]?
 
-    var isEmpty: Bool { text == nil && attributedText == nil && image == nil }
+    var isEmpty: Bool {
+        text == nil
+            && attributedText == nil
+            && image == nil
+            && (vplayerEvents?.isEmpty ?? true)
+    }
 
     var richAttributedText: NSAttributedString? {
         guard let attributedText else { return nil }
@@ -47,6 +54,7 @@ struct MacSubtitleContent: Equatable {
             && lhs.image === rhs.image
             && lhs.placement == rhs.placement
             && lhs.bitmapMetadata == rhs.bitmapMetadata
+            && lhs.vplayerEvents == rhs.vplayerEvents
     }
 
     private static func attributedTextEquals(_ lhs: NSAttributedString?, _ rhs: NSAttributedString?) -> Bool {
@@ -66,27 +74,49 @@ struct MacSubtitleOverlayView: View {
     let style: MacSubtitleStyle
 
     var body: some View {
-        GeometryReader { proxy in
-            let viewportSize = proxy.size
-            VStack {
-                switch verticalPlacement {
-                case .top:
-                    positionedBody(viewportSize: viewportSize)
-                        .padding(.top, resolvedVerticalMargin(viewportHeight: viewportSize.height))
-                    Spacer()
-                case .center:
-                    Spacer()
-                    positionedBody(viewportSize: viewportSize)
-                    Spacer()
-                case .bottom:
-                    Spacer()
-                    positionedBody(viewportSize: viewportSize)
-                        .padding(.bottom, resolvedVerticalMargin(viewportHeight: viewportSize.height))
+        if let events = content?.vplayerEvents, !events.isEmpty {
+            VPlayerSubtitleOverlay(events: events, hostStyle: hostStylePreference)
+        } else {
+            GeometryReader { proxy in
+                let viewportSize = proxy.size
+                VStack {
+                    switch verticalPlacement {
+                    case .top:
+                        positionedBody(viewportSize: viewportSize)
+                            .padding(.top, resolvedVerticalMargin(viewportHeight: viewportSize.height))
+                        Spacer()
+                    case .center:
+                        Spacer()
+                        positionedBody(viewportSize: viewportSize)
+                        Spacer()
+                    case .bottom:
+                        Spacer()
+                        positionedBody(viewportSize: viewportSize)
+                            .padding(.bottom, resolvedVerticalMargin(viewportHeight: viewportSize.height))
+                    }
                 }
+                .frame(width: viewportSize.width, height: viewportSize.height)
             }
-            .frame(width: viewportSize.width, height: viewportSize.height)
+            .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
+    }
+
+    private var hostStylePreference: SubtitleHostStylePreference {
+        let outline: SubtitleHostStylePreference.OutlineWeight
+        switch style.outlineWeight {
+        case .none: outline = .none
+        case .light: outline = .light
+        case .medium: outline = .medium
+        case .heavy: outline = .heavy
+        }
+        return SubtitleHostStylePreference(
+            fontSize: style.fontSize,
+            textColor: style.textColor,
+            backgroundColor: style.backgroundColor,
+            bottomPadding: style.verticalPadding,
+            isTopPosition: style.position == .top,
+            outlineWeight: outline
+        )
     }
 
     private var verticalPlacement: MacSubtitlePlacement.Vertical {

@@ -6,22 +6,44 @@ struct SubtitleOverlayView: View {
     let style: SubtitleStyle
 
     var body: some View {
-        VStack {
-            switch verticalPlacement {
-            case .top:
-                positionedSubtitleBody
-                    .padding(.top, verticalMargin)
-                Spacer()
-            case .center:
-                Spacer()
-                positionedSubtitleBody
-                Spacer()
-            case .bottom:
-                Spacer()
-                positionedSubtitleBody
-                    .padding(.bottom, verticalMargin)
+        if let events = content?.vplayerEvents, !events.isEmpty {
+            VPlayerSubtitleOverlay(events: events, hostStyle: hostStylePreference)
+        } else {
+            VStack {
+                switch verticalPlacement {
+                case .top:
+                    positionedSubtitleBody
+                        .padding(.top, verticalMargin)
+                    Spacer()
+                case .center:
+                    Spacer()
+                    positionedSubtitleBody
+                    Spacer()
+                case .bottom:
+                    Spacer()
+                    positionedSubtitleBody
+                        .padding(.bottom, verticalMargin)
+                }
             }
         }
+    }
+
+    private var hostStylePreference: SubtitleHostStylePreference {
+        let outline: SubtitleHostStylePreference.OutlineWeight
+        switch style.outlineWeight {
+        case .none: outline = .none
+        case .light: outline = .light
+        case .medium: outline = .medium
+        case .heavy: outline = .heavy
+        }
+        return SubtitleHostStylePreference(
+            fontSize: style.fontSize,
+            textColor: style.textColor,
+            backgroundColor: style.backgroundColor,
+            bottomPadding: style.bottomPadding,
+            isTopPosition: style.position == .top,
+            outlineWeight: outline
+        )
     }
 
     private var verticalPlacement: SubtitlePlacement.Vertical {

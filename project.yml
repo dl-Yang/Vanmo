@@ -142,6 +142,7 @@ targets:
       - path: VanmoMac
       - path: Vanmo/Shared/Components/MediaTitleLogoView.swift
       - path: Vanmo/Shared/Components/LoadingIndicatorView.swift
+      - path: Vanmo/Shared/Components/VPlayerSubtitleOverlay.swift
     resources:
       - path: VanmoMac/Resources/Info-Mac.plist
       - path: VanmoMac/Resources/Assets.xcassets

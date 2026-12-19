@@ -1,6 +1,5 @@
 import CoreText
 import Foundation
-import UIKit
 import VanmoCore
 import VPlayerTypes
 
@@ -8,166 +7,59 @@ enum VPlayerSubtitleMapper {
     static func map(_ events: [SubtitleEvent]) -> SubtitleContent? {
         guard !events.isEmpty else { return nil }
 
-        var bitmapImage: UIImage?
-        var primaryPlacement: SubtitlePlacement?
-        let combined = NSMutableAttributedString()
-        var plainLines: [String] = []
-        var hasStyledRuns = false
-
-        for event in events {
+        let validEvents = events.filter { event in
             switch event.content {
-            case .bitmap(let bitmap):
-                if bitmapImage == nil {
-                    bitmapImage = UIImage(cgImage: bitmap.image)
-                }
-                if primaryPlacement == nil {
-                    primaryPlacement = placement(from: bitmap)
-                }
+            case .bitmap:
+                return true
             case .text(let subtitleText):
-                let trimmed = subtitleText.plainText.trimmingCharacters(in: .newlines)
-                guard !trimmed.isEmpty else { continue }
-                if !plainLines.isEmpty {
-                    combined.append(NSAttributedString(string: "\n"))
-                }
-                plainLines.append(trimmed)
-
-                if subtitleText.hasExplicitPlacement, primaryPlacement == nil {
-                    primaryPlacement = placement(from: subtitleText.placement, canvas: subtitleText.canvas)
-                }
-
-                if subtitleText.runs.isEmpty {
-                    combined.append(NSAttributedString(string: trimmed))
-                } else {
-                    for run in subtitleText.runs {
-                        let styled = attributedRun(run, canvas: subtitleText.canvas)
-                        if run.style.bold || run.style.italic || run.style.underline || run.style.strikeOut
-                            || subtitleText.hasExplicitPlacement {
-                            hasStyledRuns = true
-                        }
-                        combined.append(styled)
-                    }
-                }
+                return !subtitleText.plainText.trimmingCharacters(in: .newlines).isEmpty
             @unknown default:
-                continue
+                return false
             }
         }
 
-        let plain = plainLines.joined(separator: "\n")
-        if plain.isEmpty && bitmapImage == nil {
-            return nil
-        }
+        guard !validEvents.isEmpty else { return nil }
+        return SubtitleContent(vplayerEvents: validEvents)
+    }
+}
 
-        return SubtitleContent(
-            text: plain.isEmpty ? nil : plain,
-            attributedText: (hasStyledRuns || primaryPlacement != nil) && combined.length > 0 ? combined : nil,
-            image: bitmapImage,
-            placement: primaryPlacement
-        )
+enum VPlayerSubtitleErrorMessage {
+    static func localizedDescription(for error: Error) -> String {
+        guard let vError = error as? VPlayerError else {
+            return error.localizedDescription
+        }
+        switch vError {
+        case .subtitleParseFailed(let reason):
+            return localizedParseReason(reason)
+        default:
+            return error.localizedDescription
+        }
     }
 
-    private static func attributedRun(_ run: SubtitleTextRun, canvas: SubtitleCanvas) -> NSAttributedString {
-        let style = run.style
-        let scaleFactor = canvas.height > 0 ? max(0.5, min(2.0, 288.0 / Double(canvas.height))) : 1.0
-        let fontSize = max(12, CGFloat(style.fontSize * scaleFactor))
-        var font = UIFont(name: style.fontName, size: fontSize) ?? UIFont.systemFont(ofSize: fontSize, weight: .medium)
-
-        var traits: UIFontDescriptor.SymbolicTraits = []
-        if style.bold { traits.insert(.traitBold) }
-        if style.italic { traits.insert(.traitItalic) }
-        if !traits.isEmpty, let descriptor = font.fontDescriptor.withSymbolicTraits(traits) {
-            font = UIFont(descriptor: descriptor, size: fontSize)
+    private static func localizedParseReason(_ reason: String) -> String {
+        let lower = reason.lowercased()
+        if lower.contains("exceeds") && lower.contains("bytes") {
+            return L10n.tr("字幕文件体积超出限制，无法加载")
         }
-
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: uiColor(from: style.primaryColor),
-        ]
-        if style.underline {
-            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        if lower.contains("event limit") && lower.contains("exceeded") {
+            return L10n.tr("字幕条目数量超出上限，无法加载")
         }
-        if style.strikeOut {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+        if lower.contains("empty subtitle file") {
+            return L10n.tr("字幕文件为空")
         }
-        if style.outlineWidth > 0 {
-            attrs[.strokeColor] = uiColor(from: style.outlineColor)
-            attrs[.strokeWidth] = -min(4.0, style.outlineWidth * 1.2)
+        if lower.hasPrefix("cannot read ") {
+            return L10n.tr("无法读取字幕文件")
         }
-        if style.shadowDepth > 0 {
-            let shadow = NSShadow()
-            shadow.shadowColor = uiColor(from: style.backColor)
-            shadow.shadowOffset = CGSize(width: style.shadowDepth, height: style.shadowDepth)
-            shadow.shadowBlurRadius = CGFloat(style.blurRadius)
-            attrs[.shadow] = shadow
+        if lower.contains("cannot decode text") {
+            return L10n.tr("无法识别字幕文件编码")
         }
-        return NSAttributedString(string: run.text, attributes: attrs)
-    }
-
-    private static func placement(
-        from vPlacement: VPlayerTypes.SubtitlePlacement,
-        canvas: SubtitleCanvas
-    ) -> SubtitlePlacement {
-        let vertical: SubtitlePlacement.Vertical
-        let horizontal: SubtitlePlacement.Horizontal
-
-        switch vPlacement.alignment {
-        case .topLeft, .topCenter, .topRight:
-            vertical = .top
-        case .middleLeft, .middleCenter, .middleRight:
-            vertical = .center
-        case .bottomLeft, .bottomCenter, .bottomRight:
-            vertical = .bottom
-        @unknown default:
-            vertical = .bottom
+        if lower.contains("unrecognized subtitle format") {
+            return L10n.tr("不支持的字幕格式")
         }
-
-        switch vPlacement.alignment {
-        case .topLeft, .middleLeft, .bottomLeft:
-            horizontal = .leading
-        case .topCenter, .middleCenter, .bottomCenter:
-            horizontal = .center
-        case .topRight, .middleRight, .bottomRight:
-            horizontal = .trailing
-        @unknown default:
-            horizontal = .center
+        if lower.contains("no valid subtitle cue") {
+            return L10n.tr("未解析到有效的字幕内容")
         }
-
-        let scale = canvas.height > 0 ? CGFloat(360.0 / Double(canvas.height)) : 1.0
-        return SubtitlePlacement(
-            vertical: vertical,
-            horizontal: horizontal,
-            verticalMargin: max(12, CGFloat(vPlacement.margins.vertical) * scale),
-            leadingMargin: max(12, CGFloat(vPlacement.margins.left) * scale),
-            trailingMargin: max(12, CGFloat(vPlacement.margins.right) * scale)
-        )
-    }
-
-    private static func placement(from bitmap: SubtitleBitmap) -> SubtitlePlacement? {
-        guard bitmap.canvas.height > 0, bitmap.canvas.width > 0 else { return nil }
-        let centerY = (bitmap.rect.y + bitmap.rect.height / 2.0) / Double(bitmap.canvas.height)
-        let vertical: SubtitlePlacement.Vertical
-        if centerY < 0.33 {
-            vertical = .top
-        } else if centerY < 0.66 {
-            vertical = .center
-        } else {
-            vertical = .bottom
-        }
-        return SubtitlePlacement(
-            vertical: vertical,
-            horizontal: .center,
-            verticalMargin: 24,
-            leadingMargin: 24,
-            trailingMargin: 24
-        )
-    }
-
-    private static func uiColor(from color: SubtitleColor) -> UIColor {
-        UIColor(
-            red: CGFloat(color.red) / 255.0,
-            green: CGFloat(color.green) / 255.0,
-            blue: CGFloat(color.blue) / 255.0,
-            alpha: CGFloat(color.alpha) / 255.0
-        )
+        return reason
     }
 }
 
@@ -175,14 +67,19 @@ enum VPlayerSubtitleMapper {
 final class SubtitleFontRegistry: @unchecked Sendable {
     static let shared = SubtitleFontRegistry()
 
+    private struct FontKey: Hashable {
+        let name: String
+        let data: Data
+    }
+
     private let lock = NSLock()
-    private var registeredHashes: Set<Int> = []
+    private var registeredKeys: Set<FontKey> = []
 
     func register(_ fonts: [SubtitleFontResource]) {
         for font in fonts {
-            let key = font.data.hashValue ^ font.name.hashValue
+            let key = FontKey(name: font.name, data: font.data)
             lock.lock()
-            let inserted = registeredHashes.insert(key).inserted
+            let inserted = registeredKeys.insert(key).inserted
             lock.unlock()
             guard inserted else { continue }
             guard let provider = CGDataProvider(data: font.data as CFData),

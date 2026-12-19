@@ -67,7 +67,11 @@ final class MacPlayerViewModel: ObservableObject {
     @Published private(set) var isLoadingMoreEpisodes = false
     @Published var config = PlayerConfig()
     @Published var subtitleStyle = MacSubtitleStylePreferences.load() {
-        didSet { MacSubtitleStylePreferences.save(subtitleStyle) }
+        didSet {
+            guard !isApplyingExternalSubtitleStyle else { return }
+            MacSubtitleStylePreferences.save(subtitleStyle)
+            lastObservedSubtitleDefaults = .capture()
+        }
     }
     @Published private(set) var onlineSubtitleResults: [OnlineSubtitleResult] = []
     @Published private(set) var isSearchingOnlineSubtitles = false
@@ -150,6 +154,27 @@ final class MacPlayerViewModel: ObservableObject {
     private var noticeDismissTask: Task<Void, Never>?
     private var serverIntroWindow: IntroSkipWindow?
     private var mediaGeneration: UInt64 = 0
+    private struct SubtitleStyleDefaultsSnapshot: Equatable {
+        let fontSize: Double?
+        let textColorHex: String?
+        let backgroundColorHex: String?
+        let positionRaw: String?
+        let outlineWeightRaw: String?
+
+        static func capture(from defaults: UserDefaults = .standard) -> Self {
+            Self(
+                fontSize: defaults.object(forKey: MacSubtitleStylePreferences.fontSizeKey) as? Double,
+                textColorHex: defaults.string(forKey: MacSubtitleStylePreferences.textColorKey),
+                backgroundColorHex: defaults.string(forKey: MacSubtitleStylePreferences.backgroundColorKey),
+                positionRaw: defaults.string(forKey: MacSubtitleStylePreferences.positionKey),
+                outlineWeightRaw: defaults.string(forKey: MacSubtitleStylePreferences.outlineWeightKey)
+            )
+        }
+    }
+
+    private var subtitleSelectionGeneration: UInt64 = 0
+    private var isApplyingExternalSubtitleStyle = false
+    private var lastObservedSubtitleDefaults = SubtitleStyleDefaultsSnapshot.capture()
     private var seekRequestGeneration: UInt64 = 0
     /// 与 `seekRequestGeneration` 对齐后才采纳引擎时间，避免被取消的 seek 把旧时间写回去。
     private var clockGateGeneration: UInt64 = 0
@@ -482,6 +507,12 @@ final class MacPlayerViewModel: ObservableObject {
 
     func promoteToFullScreen() {
         guard isInlinePreview else { return }
+        var loaded = MacSubtitleStylePreferences.load()
+        loaded.verticalPadding = subtitleStyle.verticalPadding
+        isApplyingExternalSubtitleStyle = true
+        subtitleStyle = loaded
+        isApplyingExternalSubtitleStyle = false
+        lastObservedSubtitleDefaults = .capture()
         presentationMode = .fullScreen
         setScaleMode(.fit)
         setMuted(false)
@@ -794,11 +825,20 @@ final class MacPlayerViewModel: ObservableObject {
     }
 
     func selectSubtitleTrack(_ index: Int?) {
-        Task {
-            let applied = await applySubtitleSelection(index)
-            guard applied else { return }
-            config.selectedSubtitleTrack = index
-            persistSubtitlePreference(for: index)
+        let generation = mediaGeneration
+        subtitleSelectionGeneration &+= 1
+        let selectionGeneration = subtitleSelectionGeneration
+        Task { [weak self] in
+            guard let self else { return }
+            let applied = await self.applySubtitleSelection(
+                index,
+                generation: generation,
+                selectionGeneration: selectionGeneration
+            )
+            guard applied,
+                  self.isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return }
+            self.config.selectedSubtitleTrack = index
+            self.persistSubtitlePreference(for: index)
         }
     }
 
@@ -1925,6 +1965,7 @@ final class MacPlayerViewModel: ObservableObject {
         currentSubtitleContent = nil
         activeExternalSubtitleID = nil
         activeEngineExternalSubtitleID = nil
+        subtitleSelectionGeneration &+= 1
         embeddedSubtitleActive = false
         discChapters = []
         discSegments = []
@@ -2136,6 +2177,22 @@ final class MacPlayerViewModel: ObservableObject {
                 @unknown default:
                     break
                 }
+            }
+            .store(in: &cancellables)
+
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let snapshot = SubtitleStyleDefaultsSnapshot.capture()
+                guard snapshot != self.lastObservedSubtitleDefaults else { return }
+                self.lastObservedSubtitleDefaults = snapshot
+                var loaded = MacSubtitleStylePreferences.load()
+                loaded.verticalPadding = self.subtitleStyle.verticalPadding
+                guard loaded != self.subtitleStyle else { return }
+                self.isApplyingExternalSubtitleStyle = true
+                defer { self.isApplyingExternalSubtitleStyle = false }
+                self.subtitleStyle = loaded
             }
             .store(in: &cancellables)
     }
@@ -3046,9 +3103,10 @@ final class MacPlayerViewModel: ObservableObject {
 
     private func applySubtitleSelection(
         _ index: Int?,
-        generation: UInt64? = nil
+        generation: UInt64? = nil,
+        selectionGeneration: UInt64? = nil
     ) async -> Bool {
-        guard isCurrentMediaGeneration(generation) else { return false }
+        guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
         embeddedSubtitleActive = false
         currentSubtitleContent = nil
 
@@ -3056,7 +3114,7 @@ final class MacPlayerViewModel: ObservableObject {
             activeExternalSubtitleID = nil
             activeEngineExternalSubtitleID = nil
             await externalSubtitleManager.clear()
-            guard isCurrentMediaGeneration(generation) else { return false }
+            guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
             if usesVPlayer {
                 vplayerEngine?.clearExternalSubtitle()
                 await vplayerEngine?.selectSubtitleTrack(index: nil)
@@ -3072,47 +3130,71 @@ final class MacPlayerViewModel: ObservableObject {
             if usesVPlayer, let vplayerEngine {
                 await vplayerEngine.selectSubtitleTrack(index: nil)
                 await externalSubtitleManager.clear()
-                guard isCurrentMediaGeneration(generation) else { return false }
+                guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                 activeExternalSubtitleID = nil
                 activeEngineExternalSubtitleID = track.id
                 embeddedSubtitleActive = true
                 do {
                     try await vplayerEngine.selectExternalSubtitle(url: fileURL, delay: config.subtitleDelay)
-                    guard isCurrentMediaGeneration(generation) else { return false }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        vplayerEngine.clearExternalSubtitle()
+                        return false
+                    }
                     return true
                 } catch {
-                    guard isCurrentMediaGeneration(generation) else { return false }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                     embeddedSubtitleActive = false
                     activeExternalSubtitleID = nil
                     activeEngineExternalSubtitleID = nil
+                    config.selectedSubtitleTrack = nil
+                    onlineSubtitleStatusMessage = error.localizedDescription
                     alertMessage = error.localizedDescription
                     return false
                 }
             }
             await selectEmbeddedSubtitleTrack(nil)
-            guard isCurrentMediaGeneration(generation) else { return false }
+            guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
             switch SubtitleFormat.detect(from: fileURL) {
             case .srt, .vtt:
                 do {
                     try await externalSubtitleManager.load(from: fileURL)
-                    guard isCurrentMediaGeneration(generation) else { return false }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        await externalSubtitleManager.clear()
+                        return false
+                    }
                     await externalSubtitleManager.setDelay(config.subtitleDelay)
-                    guard isCurrentMediaGeneration(generation) else { return false }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else {
+                        await externalSubtitleManager.clear()
+                        return false
+                    }
                     activeExternalSubtitleID = track.id
                     activeEngineExternalSubtitleID = nil
                     updateExternalSubtitle(at: currentTime)
                     return true
                 } catch {
-                    guard isCurrentMediaGeneration(generation) else { return false }
+                    guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
                     activeExternalSubtitleID = nil
+                    activeEngineExternalSubtitleID = nil
+                    config.selectedSubtitleTrack = nil
+                    onlineSubtitleStatusMessage = error.localizedDescription
                     alertMessage = error.localizedDescription
                     return false
                 }
             case .ass:
-                alertMessage = L10n.tr("Mac 播放器暂不支持 ASS 外挂字幕")
+                let message = L10n.tr("Mac 播放器暂不支持 ASS 外挂字幕")
+                activeExternalSubtitleID = nil
+                activeEngineExternalSubtitleID = nil
+                config.selectedSubtitleTrack = nil
+                onlineSubtitleStatusMessage = message
+                alertMessage = message
                 return false
             case .unknown:
-                alertMessage = L10n.tr("不支持的字幕格式")
+                let message = L10n.tr("不支持的字幕格式")
+                activeExternalSubtitleID = nil
+                activeEngineExternalSubtitleID = nil
+                config.selectedSubtitleTrack = nil
+                onlineSubtitleStatusMessage = message
+                alertMessage = message
                 return false
             }
         }
@@ -3120,22 +3202,27 @@ final class MacPlayerViewModel: ObservableObject {
         activeExternalSubtitleID = nil
         activeEngineExternalSubtitleID = nil
         await externalSubtitleManager.clear()
-        guard isCurrentMediaGeneration(generation) else { return false }
+        guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
         if usesVPlayer {
             vplayerEngine?.clearExternalSubtitle()
             embeddedSubtitleActive = true
             await vplayerEngine?.selectSubtitleTrack(index: index)
-            guard isCurrentMediaGeneration(generation) else { return false }
+            guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
             return true
         }
         await selectEmbeddedSubtitleTrack(index)
-        guard isCurrentMediaGeneration(generation) else { return false }
+        guard isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) else { return false }
         embeddedSubtitleActive = true
         return true
     }
 
     private func isCurrentMediaGeneration(_ generation: UInt64?) -> Bool {
         generation == nil || generation == mediaGeneration
+    }
+
+    private func isCurrentSubtitleSelection(_ selectionGeneration: UInt64?, mediaGeneration: UInt64?) -> Bool {
+        isCurrentMediaGeneration(mediaGeneration)
+            && (selectionGeneration == nil || selectionGeneration == self.subtitleSelectionGeneration)
     }
 
     private func selectEmbeddedSubtitleTrack(_ index: Int?) async {
@@ -3179,11 +3266,15 @@ final class MacPlayerViewModel: ObservableObject {
         switch resolveSavedSubtitleSelection() {
         case .off:
             config.selectedSubtitleTrack = nil
-            _ = await applySubtitleSelection(nil, generation: generation)
+            subtitleSelectionGeneration &+= 1
+            let selectionGeneration = subtitleSelectionGeneration
+            _ = await applySubtitleSelection(nil, generation: generation, selectionGeneration: selectionGeneration)
             return
         case .track(let savedIndex):
-            if await applySubtitleSelection(savedIndex, generation: generation),
-               isCurrentMediaGeneration(generation) {
+            subtitleSelectionGeneration &+= 1
+            let selectionGeneration = subtitleSelectionGeneration
+            if await applySubtitleSelection(savedIndex, generation: generation, selectionGeneration: selectionGeneration),
+               isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) {
                 config.selectedSubtitleTrack = savedIndex
             }
             return
@@ -3194,7 +3285,9 @@ final class MacPlayerViewModel: ObservableObject {
         let subtitleAutoLoad = UserDefaults.standard.object(forKey: "subtitle.autoLoad") as? Bool ?? true
         if !subtitleAutoLoad {
             config.selectedSubtitleTrack = nil
-            _ = await applySubtitleSelection(nil, generation: generation)
+            subtitleSelectionGeneration &+= 1
+            let selectionGeneration = subtitleSelectionGeneration
+            _ = await applySubtitleSelection(nil, generation: generation, selectionGeneration: selectionGeneration)
             return
         }
 
@@ -3203,8 +3296,10 @@ final class MacPlayerViewModel: ObservableObject {
             return
         }
 
-        if await applySubtitleSelection(preferredIndex, generation: generation),
-           isCurrentMediaGeneration(generation) {
+        subtitleSelectionGeneration &+= 1
+        let selectionGeneration = subtitleSelectionGeneration
+        if await applySubtitleSelection(preferredIndex, generation: generation, selectionGeneration: selectionGeneration),
+           isCurrentSubtitleSelection(selectionGeneration, mediaGeneration: generation) {
             config.selectedSubtitleTrack = preferredIndex
         }
     }

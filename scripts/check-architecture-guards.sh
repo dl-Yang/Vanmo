@@ -100,6 +100,7 @@ def fail_check(message):
 MACOS_SHARED_SOURCES = (
     "Vanmo/Shared/Components/MediaTitleLogoView.swift",
     "Vanmo/Shared/Components/LoadingIndicatorView.swift",
+    "Vanmo/Shared/Components/VPlayerSubtitleOverlay.swift",
 )
 
 SOURCE_ALLOWLIST = {
