@@ -545,6 +545,7 @@ final class AVPlayerEngine: NSObject, PlayerEngine, SeekPreviewProviding, VideoQ
         }
         cancellables.removeAll()
         legibleOutput = nil
+        hasRenderedFrameSubject.send(false)
         stateSubject.send(.loading)
 
         let (cleanURL, asset) = makePlaybackAsset(from: url)

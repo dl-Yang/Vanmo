@@ -396,9 +396,16 @@ struct PlayerView: View {
         if debugHoldLoading { return true }
         switch viewModel.playbackState {
         case .playing:
-            return playbackStalled
+            // The engine can report playing before its first frame is visible.
+            // Keep the loading chrome until a frame is actually rendered so a
+            // black startup never shows the pause pill.
+            return !viewModel.hasRenderedFrame || playbackStalled
         case .paused:
-            return false
+            // An interactive scrub pauses the engine so the old picture is the
+            // preview. If the scrub started during playback, show loading until
+            // the target seek lands and playback resumes; an ordinary pause or
+            // audio interruption keeps the play control.
+            return viewModel.isScrubSeekInFlight
         default:
             return true
         }

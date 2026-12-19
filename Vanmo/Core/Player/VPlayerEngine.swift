@@ -75,6 +75,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     private var subtitleAnimationTask: Task<Void, Never>?
     private var subtitleAnimationToken = UUID()
     private var loadGeneration: UInt64 = 0
+    private var isPerformingLoad = false
     private var configuredStartPosition: Double?
     private var expectedInitialPosition: Double?
     private var initialResumeGuardDeadline: CFAbsoluteTime = 0
@@ -85,6 +86,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     private var externalTrackMap: [Int: SubtitleTrackID] = [:]
     private var embeddedTrackMap: [Int: SubtitleTrackID] = [:]
     private var audioTrackMap: [Int: AudioTrackID] = [:]
+    private var hasVideoStream = false
     private(set) var hasRenderedVideoFrame = false
     private(set) var availableChapters: [VanmoCore.Chapter] = []
     private var isMuted = false
@@ -267,12 +269,21 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         }
     }
 
+    /// Leaves the public state at `.loading` until the caller invokes `play()`.
+    /// Every load path in `PlayerViewModel` calls `play()` immediately after a
+    /// successful load; a load-only caller must handle the loading state itself.
     private func performLoad(
         startPosition: CMTime?,
         openAction: (VPlayer) async throws -> MediaInfo
     ) async throws {
         loadGeneration &+= 1
         let generation = loadGeneration
+        isPerformingLoad = true
+        defer {
+            if loadGeneration == generation {
+                isPerformingLoad = false
+            }
+        }
 
 #if DEBUG
         resetPerformanceDiagnostics()
@@ -280,6 +291,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 #endif
         stateSubject.send(.loading)
         latestErrorMessage = nil
+        hasVideoStream = false
         hasRenderedVideoFrame = false
         hasRenderedFrameSubject.send(false)
         currentDurationSeconds = 0
@@ -341,9 +353,6 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
                 }
             }
 
-            if case .loading = state {
-                stateSubject.send(.paused)
-            }
             refreshSubtitles(at: targetPlayer.currentTime)
 
 #if DEBUG
@@ -428,6 +437,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     func stop() {
         VanmoLogger.player.info("[VPlayerEngine] stop()")
         loadGeneration &+= 1
+        isPerformingLoad = false
         expectedInitialPosition = nil
         initialResumeGuardDeadline = 0
         hasRenderedVideoFrame = false
@@ -692,7 +702,10 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
 #endif
         case .timeUpdated(let seconds):
             guard seconds.isFinite else { return }
-            if !hasRenderedVideoFrame, stateSubject.value == .playing, seconds > 0.05 {
+            // Audio-only media has no `.firstFrame` event. Video sources wait
+            // for VPlayer's actual first-frame callback instead of treating a
+            // resumed clock position as a rendered picture.
+            if !hasVideoStream, !hasRenderedVideoFrame, stateSubject.value == .playing, seconds > 0.05 {
                 hasRenderedVideoFrame = true
                 hasRenderedFrameSubject.send(true)
             }
@@ -751,6 +764,17 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
             _ = isBuffering
 #endif
         case .stateChanged(let vState):
+            // `open()` emits `.ready` while the host is still in `performLoad`.
+            // Keep the public state at `.loading` until the caller explicitly
+            // starts playback; VPlayer's `.ready` means "opened, not playing".
+            if isPerformingLoad, vState != .failed {
+                return
+            }
+            // AsyncStream can deliver open-time `.preparing` / `.ready` after
+            // `play()`. Do not let those stale events pull the UI back to loading.
+            if (vState == .ready || vState == .preparing), stateSubject.value != .loading {
+                return
+            }
             enforcePictureInPicturePolicy()
             let mapped = mapState(vState)
             if stateSubject.value != mapped {
@@ -783,6 +807,7 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
     }
 
     private func applyMediaInfo(_ info: MediaInfo, from instance: VPlayer) {
+        hasVideoStream = info.video != nil
         if let dur = info.duration, dur.isFinite, dur > 0 {
             currentDurationSeconds = dur
             durationSubject.send(CMTime(seconds: dur, preferredTimescale: 600))
@@ -802,9 +827,9 @@ final class VPlayerEngine: NSObject, PlayerEngine, VideoQualityApplying, AirPlay
         switch vState {
         case .idle, .stopped:
             return .idle
-        case .preparing:
+        case .preparing, .ready:
             return .loading
-        case .ready, .paused:
+        case .paused:
             return .paused
         case .playing:
             return .playing

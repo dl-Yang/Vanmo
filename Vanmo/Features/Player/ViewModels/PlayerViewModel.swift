@@ -77,6 +77,10 @@ final class PlayerViewModel: ObservableObject {
             }
         }
     }
+    /// True while an interactive scrub that started during playback is still
+    /// seeking/resuming. The player is paused for the scrub, but the UI should
+    /// show loading instead of the paused control until playback resumes.
+    @Published private(set) var isScrubSeekInFlight = false
     @Published var showAudioSelector = false
     @Published var showSubtitleSelector = false
     @Published var showChapterList = false
@@ -371,6 +375,12 @@ final class PlayerViewModel: ObservableObject {
             .sink { [weak self] state in
                 VanmoLogger.player.info("[PlayerVM] state changed: \(String(describing: state))")
                 self?.playbackState = state
+                if state == .playing {
+                    // The seek is over as soon as the engine resumes, even if
+                    // playback-session reporting after `play()` is still awaiting
+                    // the network. Keep pause/remote controls immediately usable.
+                    self?.isScrubSeekInFlight = false
+                }
                 self?.handleLiveStreamStateIfNeeded(state)
                 self?.publishNowPlaying(force: true)
             }
@@ -1124,6 +1134,7 @@ final class PlayerViewModel: ObservableObject {
     // MARK: - Playback Control
 
     func togglePlayPause() {
+        guard !isScrubSeekInFlight else { return }
         switch playbackState {
         case .playing:
             engine.pause()
@@ -2987,6 +2998,7 @@ final class PlayerViewModel: ObservableObject {
         interactiveScrubPhase = .idle
         interactiveScrubSeekedTo = nil
         resumeAfterInteractiveScrub = false
+        isScrubSeekInFlight = false
         seekBaseTime = nil
         seekPreviewActive = false
         scrubTargetTime = nil
@@ -3006,6 +3018,7 @@ final class PlayerViewModel: ObservableObject {
             controlsVisible = true
             hideControlsTask?.cancel()
             resumeAfterInteractiveScrub = playbackState == .playing || playbackState == .buffering
+            isScrubSeekInFlight = resumeAfterInteractiveScrub
             if resumeAfterInteractiveScrub {
                 engine.pause()
             }
@@ -3066,6 +3079,7 @@ final class PlayerViewModel: ObservableObject {
                     continue
                 }
                 resumeAfterInteractiveScrub = false
+                isScrubSeekInFlight = false
                 interactiveScrubSeekedTo = nil
                 interactiveScrubPhase = .idle
                 seekPreviewActive = false
