@@ -19,6 +19,8 @@ final class SettingsViewModel: ObservableObject {
     @AppStorage(SubtitleStylePreferences.positionKey) var subtitlePositionRaw = SubtitleStyle.SubtitlePosition.bottom.rawValue
     @AppStorage(SubtitleStylePreferences.outlineWeightKey) var subtitleOutlineRaw = SubtitleStyle.SubtitleOutlineWeight.medium.rawValue
 
+    private var cacheSizeGeneration = 0
+
     var subtitleTextColor: Color {
         get { Color(rgbaHex: subtitleTextColorHex) ?? .white }
         set { subtitleTextColorHex = newValue.rgbaHex }
@@ -106,30 +108,36 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func calculateCacheSize() async {
+        cacheSizeGeneration += 1
+        let generation = cacheSizeGeneration
         let cachePath = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
         guard let cachePath else {
             cacheSize = L10n.tr("未知")
             return
         }
 
-        let resourceKeys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: cachePath,
-            includingPropertiesForKeys: Array(resourceKeys),
-            options: .skipsHiddenFiles
-        ) else {
-            cacheSize = L10n.tr("未知")
-            return
-        }
+        let totalSize: Int64? = await Task.detached(priority: .utility) {
+            let resourceKeys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+            guard let enumerator = FileManager.default.enumerator(
+                at: cachePath,
+                includingPropertiesForKeys: Array(resourceKeys),
+                options: .skipsHiddenFiles
+            ) else {
+                return nil
+            }
 
-        var totalSize: Int64 = 0
-        for case let fileURL as URL in enumerator {
-            guard let attrs = try? fileURL.resourceValues(forKeys: resourceKeys),
-                  attrs.isRegularFile == true else { continue }
-            totalSize += Int64(attrs.totalFileAllocatedSize ?? 0)
-        }
+            var size: Int64 = 0
+            for case let fileURL as URL in enumerator {
+                if Task.isCancelled { return nil }
+                guard let attrs = try? fileURL.resourceValues(forKeys: resourceKeys),
+                      attrs.isRegularFile == true else { continue }
+                size += Int64(attrs.totalFileAllocatedSize ?? 0)
+            }
+            return size
+        }.value
 
-        cacheSize = totalSize.formattedFileSize
+        guard !Task.isCancelled, generation == cacheSizeGeneration else { return }
+        cacheSize = totalSize?.formattedFileSize ?? L10n.tr("未知")
     }
 
     func calculateMetadataCacheSize() async {

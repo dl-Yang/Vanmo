@@ -181,6 +181,149 @@ final class PlaybackProgressPersistenceTests: XCTestCase {
         XCTAssertNotNil(detached.modelContext)
     }
 
+    @MainActor
+    func testSyncStatesUpdatesDetachedItemsByServerIdAndURL() throws {
+        let context = try makeContext()
+        let connectionId = UUID()
+
+        let older = MediaItem(
+            title: "Server Movie",
+            fileURL: URL(string: "https://emby.example/emby/Videos/201/stream?static=true")!,
+            mediaType: .movie,
+            duration: 3600
+        )
+        older.sourceConnectionId = connectionId
+        older.serverId = "201"
+        older.lastPlaybackPosition = 100
+        older.lastPlayedAt = Date(timeIntervalSince1970: 1000)
+
+        let newer = MediaItem(
+            title: "Server Movie",
+            fileURL: URL(string: "https://emby.example/emby/Videos/201/stream?static=true")!,
+            mediaType: .movie,
+            duration: 3600
+        )
+        newer.sourceConnectionId = connectionId
+        newer.serverId = "201"
+        newer.lastPlaybackPosition = 900
+        newer.lastPlayedAt = Date(timeIntervalSince1970: 2000)
+        newer.isFavorite = true
+        newer.isWatched = true
+
+        let byURLStored = MediaItem(
+            title: "URL Movie",
+            fileURL: URL(fileURLWithPath: "/tmp/url-movie.mkv"),
+            mediaType: .movie,
+            duration: 1800
+        )
+        byURLStored.sourceConnectionId = connectionId
+        byURLStored.lastPlaybackPosition = 420
+        byURLStored.lastPlayedAt = Date(timeIntervalSince1970: 1500)
+
+        context.insert(older)
+        context.insert(newer)
+        context.insert(byURLStored)
+        try context.save()
+
+        let detachedServer = MediaItem(
+            title: "Server Movie",
+            fileURL: URL(string: "https://emby.example/emby/Videos/201/stream?static=true")!,
+            mediaType: .movie,
+            duration: 0
+        )
+        detachedServer.sourceConnectionId = connectionId
+        detachedServer.serverId = "201"
+
+        let detachedURL = MediaItem(
+            title: "URL Movie",
+            fileURL: URL(fileURLWithPath: "/tmp/url-movie.mkv"),
+            mediaType: .movie,
+            duration: 1800
+        )
+        detachedURL.sourceConnectionId = connectionId
+
+        PlaybackProgressPersistence.syncStates(for: [detachedServer, detachedURL, newer], in: context)
+
+        XCTAssertEqual(detachedServer.lastPlaybackPosition, 900)
+        XCTAssertEqual(detachedServer.duration, 3600)
+        XCTAssertTrue(detachedServer.isFavorite)
+        XCTAssertTrue(detachedServer.isWatched)
+        XCTAssertEqual(detachedURL.lastPlaybackPosition, 420)
+    }
+
+    @MainActor
+    func testSyncStatesHandlesNilConnectionFallbackURLAndIsolation() throws {
+        let context = try makeContext()
+        let connA = UUID()
+        let connB = UUID()
+
+        let storedNilConn = MediaItem(
+            title: "Local",
+            fileURL: URL(fileURLWithPath: "/tmp/shared.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        storedNilConn.sourceConnectionId = nil
+        storedNilConn.lastPlaybackPosition = 300
+
+        let storedConnB = MediaItem(
+            title: "Remote B",
+            fileURL: URL(fileURLWithPath: "/tmp/shared.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        storedConnB.sourceConnectionId = connB
+        storedConnB.lastPlaybackPosition = 888
+
+        let deletedStored = MediaItem(
+            title: "Deleted",
+            fileURL: URL(fileURLWithPath: "/tmp/deleted.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        deletedStored.sourceConnectionId = connA
+        deletedStored.lastPlaybackPosition = 500
+        context.insert(storedNilConn)
+        context.insert(storedConnB)
+        context.insert(deletedStored)
+        try context.save()
+        context.delete(deletedStored)
+
+        let detachedNil = MediaItem(
+            title: "Local",
+            fileURL: URL(fileURLWithPath: "/tmp/shared.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        detachedNil.sourceConnectionId = nil
+
+        let detachedServerFallbackURL = MediaItem(
+            title: "Remote B",
+            fileURL: URL(fileURLWithPath: "/tmp/shared.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        detachedServerFallbackURL.sourceConnectionId = connB
+        detachedServerFallbackURL.serverId = "non-matching-id"
+
+        let detachedConnA = MediaItem(
+            title: "Deleted",
+            fileURL: URL(fileURLWithPath: "/tmp/deleted.mkv"),
+            mediaType: .movie,
+            duration: 1200
+        )
+        detachedConnA.sourceConnectionId = connA
+
+        PlaybackProgressPersistence.syncStates(
+            for: [detachedNil, detachedServerFallbackURL, detachedConnA],
+            in: context
+        )
+
+        XCTAssertEqual(detachedNil.lastPlaybackPosition, 300)
+        XCTAssertEqual(detachedServerFallbackURL.lastPlaybackPosition, 888)
+        XCTAssertEqual(detachedConnA.lastPlaybackPosition, 0)
+    }
+
     private var container: ModelContainer?
 
     @MainActor

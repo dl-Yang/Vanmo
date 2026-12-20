@@ -5,13 +5,15 @@ import VanmoCore
 
 struct ContinueWatchingHeroPager: View {
     let items: [MediaItem]
+    let itemIDs: [UUID]
     let totalHistoryCount: Int
     let heroHeight: CGFloat
     let topSafeAreaInset: CGFloat
-    let scrollOffset: CGFloat
+    // 不在此处使用 @ObservedObject，避免每帧滚动偏移重算整个 pager 与所有 ContinueWatchingHeroPage/KFImage。
+    let scrollState: LibraryHeroScrollState
     @ObservedObject var inlineController: HomeInlinePreviewController
-    let resolvePosterURL: (MediaItem) -> URL?
-    let resolveLogoURL: (MediaItem) -> URL?
+    let posterURLs: [UUID: URL]
+    let logoURLs: [UUID: URL]
     let loadCachedLogoURL: (MediaItem) async -> URL?
     let onCurrentIndexChanged: (Int) -> Void
     let onDraggingChanged: (Bool) -> Void
@@ -35,16 +37,6 @@ struct ContinueWatchingHeroPager: View {
     private let elasticThreshold: CGFloat = 58
     private let pageCoordinateSpace = "continueWatchingPagerSpace"
 
-    /// 下拉时背景紧贴屏幕顶部并弹性拉伸，参考详情页 `MediaDetailHeroBackdrop`。
-    private var pullDownStretch: CGFloat {
-        guard !reduceMotion, scrollOffset > 0 else { return 0 }
-        return scrollOffset
-    }
-
-    private var effectiveHeroHeight: CGFloat {
-        heroHeight + pullDownStretch
-    }
-
     var body: some View {
         pagerContent
             .frame(height: heroHeight)
@@ -58,7 +50,7 @@ struct ContinueWatchingHeroPager: View {
                     onDraggingChanged(false)
                 }
             }
-            .onChange(of: items.map(\.id)) { _, _ in syncInitialScrolledItem() }
+            .onChange(of: itemIDs) { _, _ in syncInitialScrolledItem() }
             .onChange(of: scrolledItemID) { _, newID in
                 guard let newID, let idx = items.firstIndex(where: { $0.id == newID }) else { return }
                 if currentIndex != idx {
@@ -73,8 +65,7 @@ struct ContinueWatchingHeroPager: View {
             let pageWidth = max(proxy.size.width, 1)
             ZStack(alignment: .top) {
                 horizontalScrollPager(pageWidth: pageWidth)
-                    .frame(height: effectiveHeroHeight)
-                    .offset(y: -pullDownStretch)
+                    .frame(height: heroHeight)
 
                 if overscrollDistance > 10 {
                     elasticHistoryDrawer
@@ -95,19 +86,18 @@ struct ContinueWatchingHeroPager: View {
 
     private func horizontalScrollPager(pageWidth: CGFloat) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { _, item in
+            // 最多 5 页固定宽高 Hero，使用 HStack 避免切回首页时触发 LazyStack measureEstimates。
+            HStack(spacing: 0) {
+                ForEach(items) { item in
                     ContinueWatchingHeroPage(
                         item: item,
-                        posterURL: resolvePosterURL(item),
-                        logoURL: resolveLogoURL(item),
+                        posterURL: posterURLs[item.id] ?? item.portraitPosterURL,
+                        logoURL: logoURLs[item.id] ?? item.logoURL,
                         loadCachedLogoURL: loadCachedLogoURL,
                         width: pageWidth,
                         height: heroHeight,
-                        effectiveHeight: effectiveHeroHeight,
-                        pullDownStretch: pullDownStretch,
                         topSafeAreaInset: topSafeAreaInset,
-                        scrollOffset: scrollOffset,
+                        scrollState: scrollState,
                         isActiveItem: inlineController.activeItemID == item.id,
                         inlineController: inlineController,
                         onInspectDetail: { onInspectDetail(item) },
@@ -141,6 +131,8 @@ struct ContinueWatchingHeroPager: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: $scrolledItemID)
         .scrollBounceBehavior(.always, axes: .horizontal)
+        .scrollClipDisabled(true)
+        .clipShape(HeroOverflowTopShape(extraTop: 300))
     }
 
     private func syncInitialScrolledItem() {
@@ -316,10 +308,8 @@ private struct ContinueWatchingHeroPage: View {
     let loadCachedLogoURL: (MediaItem) async -> URL?
     let width: CGFloat
     let height: CGFloat
-    let effectiveHeight: CGFloat
-    let pullDownStretch: CGFloat
     let topSafeAreaInset: CGFloat
-    let scrollOffset: CGFloat
+    let scrollState: LibraryHeroScrollState
     let isActiveItem: Bool
     @ObservedObject var inlineController: HomeInlinePreviewController
     let onInspectDetail: () -> Void
@@ -327,20 +317,11 @@ private struct ContinueWatchingHeroPage: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     @State private var cachedLogoURL: URL?
 
     private var effectiveLogoURL: URL? {
         logoURL ?? cachedLogoURL
-    }
-
-    private var parallaxBackgroundOffsetY: CGFloat {
-        guard !reduceMotion, scrollOffset < 0 else { return 0 }
-        return -scrollOffset * 0.42
-    }
-
-    private var scrollFadeOpacity: Double {
-        guard scrollOffset < 0 else { return 1.0 }
-        return 1.0 - min(max(Double(-scrollOffset) / 320.0, 0), 0.72)
     }
 
     private var hasActiveInlinePlayer: Bool {
@@ -398,22 +379,26 @@ private struct ContinueWatchingHeroPage: View {
         return parts.joined(separator: " · ")
     }
 
-    private var topControlsPaddingTop: CGFloat {
-        let headerTop = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
-        let headerRowHeight: CGFloat = 40
-        let heroScreenTopY = scrollOffset - pullDownStretch
-        let upwardCompensation = heroScreenTopY < 0 ? -heroScreenTopY : 0
-        return headerTop + headerRowHeight + 12 + upwardCompensation
-    }
-
     var body: some View {
         ZStack(alignment: .bottom) {
             backgroundArtworkLayer
-                .offset(y: parallaxBackgroundOffsetY)
-                .opacity(scrollFadeOpacity)
+                .modifier(
+                    HeroBackgroundScrollModifier(
+                        scrollState: scrollState,
+                        baseHeight: height,
+                        reduceMotion: reduceMotion
+                    )
+                )
 
             if hasActiveInlinePlayer, let vm = inlineController.activeViewModel {
                 inlineVideoSurface(viewModel: vm)
+                    .modifier(
+                        HeroPullDownScaleModifier(
+                            scrollState: scrollState,
+                            baseHeight: height,
+                            reduceMotion: reduceMotion
+                        )
+                    )
                     .opacity(showingInlineVideo ? 1 : 0)
                     .allowsHitTesting(false)
             }
@@ -430,8 +415,8 @@ private struct ContinueWatchingHeroPage: View {
                     .transition(.opacity)
             }
         }
-        .frame(width: width, height: effectiveHeight)
-        .clipped()
+        .frame(width: width, height: height)
+        .clipShape(HeroOverflowTopShape(extraTop: 300))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showingInlineControls)
         .task(id: item.id) {
             cachedLogoURL = nil
@@ -479,8 +464,9 @@ private struct ContinueWatchingHeroPage: View {
 
             if showingInlineControls, let vm = inlineController.activeViewModel {
                 InlineLiveReadOnlyProgressBar(
-                    viewModel: vm,
                     timeline: vm.timeline,
+                    fallbackDuration: vm.itemForPresentation.duration,
+                    fallbackPosition: vm.itemForPresentation.lastPlaybackPosition,
                     onPromoteToFullScreen: onPromoteToFullScreen
                 )
             } else {
@@ -500,8 +486,14 @@ private struct ContinueWatchingHeroPage: View {
             inlineFullscreenButton
         }
         .padding(.horizontal, CatDesign.horizontalMargin)
-        .padding(.top, topControlsPaddingTop)
-        .frame(width: width, height: effectiveHeight, alignment: .top)
+        .modifier(
+            HeroTopControlsPaddingModifier(
+                scrollState: scrollState,
+                topSafeAreaInset: topSafeAreaInset,
+                reduceMotion: reduceMotion
+            )
+        )
+        .frame(width: width, height: height, alignment: .top)
     }
 
     private var inlineMuteButton: some View {
@@ -555,14 +547,13 @@ private struct ContinueWatchingHeroPage: View {
     private var backgroundArtworkLayer: some View {
         ZStack {
             portraitPosterArtwork
-                .frame(width: width, height: effectiveHeight)
+                .frame(width: width, height: height)
                 .clipped()
 
             if showingInlineVideo {
-                portraitPosterArtwork
-                    .frame(width: width, height: effectiveHeight)
+                blurredPosterBackdrop
+                    .frame(width: width, height: height)
                     .scaleEffect(1.14)
-                    .blur(radius: 30)
                     .overlay(Color.black.opacity(0.46))
                     .clipped()
                     .transition(.opacity)
@@ -575,6 +566,9 @@ private struct ContinueWatchingHeroPage: View {
     private var portraitPosterArtwork: some View {
         if let posterURL {
             KFImage(posterURL)
+                .setProcessor(DownsamplingImageProcessor(size: CGSize(width: max(width, 1), height: max(height, 1))))
+                .scaleFactor(displayScale)
+                .backgroundDecode()
                 .placeholder {
                     portraitFallbackPlaceholder
                 }
@@ -583,6 +577,26 @@ private struct ContinueWatchingHeroPage: View {
                 .scaledToFill()
         } else {
             portraitFallbackPlaceholder
+        }
+    }
+
+    @ViewBuilder
+    private var blurredPosterBackdrop: some View {
+        if let posterURL {
+            KFImage(posterURL)
+                .setProcessor(
+                    DownsamplingImageProcessor(size: CGSize(width: 120, height: 180))
+                        |> BlurImageProcessor(blurRadius: 12)
+                )
+                .scaleFactor(1.0)
+                .backgroundDecode()
+                .placeholder {
+                    Color.clear
+                }
+                .resizable()
+                .scaledToFill()
+        } else {
+            Color.clear
         }
     }
 
@@ -630,7 +644,7 @@ private struct ContinueWatchingHeroPage: View {
                 )
             }
         }
-        .frame(width: width, height: effectiveHeight)
+        .frame(width: width, height: height)
         .clipped()
     }
 
@@ -644,6 +658,12 @@ private struct ContinueWatchingHeroPage: View {
                 endPoint: .bottom
             )
             .frame(height: max(124, topSafeAreaInset + 72))
+            .modifier(
+                HeroPullDownTopOffsetModifier(
+                    scrollState: scrollState,
+                    reduceMotion: reduceMotion
+                )
+            )
 
             Spacer()
 
@@ -714,14 +734,15 @@ private struct InlineStaticReadOnlyProgressBar: View {
 }
 
 private struct InlineLiveReadOnlyProgressBar: View {
-    @ObservedObject var viewModel: PlayerViewModel
     @ObservedObject var timeline: PlayerTimelineState
+    let fallbackDuration: TimeInterval
+    let fallbackPosition: TimeInterval
     let onPromoteToFullScreen: () -> Void
 
     private var progress: Double {
-        let dur = timeline.duration > 0 ? timeline.duration : viewModel.itemForPresentation.duration
+        let dur = timeline.duration > 0 ? timeline.duration : fallbackDuration
         guard dur > 0 else { return 0 }
-        let cur = timeline.currentTime > 0 ? timeline.currentTime : viewModel.itemForPresentation.lastPlaybackPosition
+        let cur = timeline.currentTime > 0 ? timeline.currentTime : fallbackPosition
         return min(max(cur / dur, 0), 1)
     }
 
@@ -859,7 +880,9 @@ struct ScrollViewPanObserver: UIViewRepresentable {
     func updateUIView(_ uiView: ProbeView, context: Context) {
         context.coordinator.onScrollInteractionChanged = onScrollInteractionChanged
         context.coordinator.onPanEnded = onPanEnded
-        context.coordinator.attachIfNeeded(from: uiView)
+        if !context.coordinator.isAttached {
+            context.coordinator.attachIfNeeded(from: uiView)
+        }
     }
 
     static func dismantleUIView(_ uiView: ProbeView, coordinator: Coordinator) {
@@ -889,6 +912,10 @@ struct ScrollViewPanObserver: UIViewRepresentable {
         private weak var attachedPan: UIPanGestureRecognizer?
         private var settleTask: Task<Void, Never>?
         private var isActive = false
+
+        var isAttached: Bool {
+            attachedScrollView != nil && attachedPan != nil
+        }
 
         init(
             onScrollInteractionChanged: @escaping (UUID, Bool) -> Void,
@@ -978,6 +1005,84 @@ struct ScrollViewPanObserver: UIViewRepresentable {
     }
 }
 
+// MARK: - Isolated Scroll Transforms
+
+/// 允许顶部下拉弹性拉伸溢出，同时严格裁切左右相邻页与底部边界。
+private struct HeroOverflowTopShape: Shape {
+    let extraTop: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY - extraTop, width: rect.width, height: rect.height + extraTop))
+    }
+}
+
+private func heroPullDownScale(offset: CGFloat, baseHeight: CGFloat, reduceMotion: Bool) -> CGFloat {
+    guard !reduceMotion, offset > 0 else { return 1 }
+    return (baseHeight + offset) / max(baseHeight, 1)
+}
+
+/// 独立订阅 `LibraryHeroScrollState`，避免滚动偏移每帧触发 `ContinueWatchingHeroPage` 与 `KFImage` 重建。
+private struct HeroBackgroundScrollModifier: ViewModifier {
+    @ObservedObject var scrollState: LibraryHeroScrollState
+    let baseHeight: CGFloat
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let offset = scrollState.offset
+        let scale = heroPullDownScale(offset: offset, baseHeight: baseHeight, reduceMotion: reduceMotion)
+        let parallaxY: CGFloat = (!reduceMotion && offset < 0) ? -offset * 0.42 : 0
+        let fadeOpacity: Double = offset < 0
+            ? 1.0 - min(max(Double(-offset) / 320.0, 0), 0.72)
+            : 1.0
+
+        content
+            .scaleEffect(scale, anchor: .bottom)
+            .offset(y: parallaxY)
+            .opacity(fadeOpacity)
+    }
+}
+
+private struct HeroPullDownScaleModifier: ViewModifier {
+    @ObservedObject var scrollState: LibraryHeroScrollState
+    let baseHeight: CGFloat
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let scale = heroPullDownScale(offset: scrollState.offset, baseHeight: baseHeight, reduceMotion: reduceMotion)
+        content
+            .scaleEffect(scale, anchor: .bottom)
+    }
+}
+
+private struct HeroPullDownTopOffsetModifier: ViewModifier {
+    @ObservedObject var scrollState: LibraryHeroScrollState
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let offset = scrollState.offset
+        let pullDownOffset: CGFloat = (!reduceMotion && offset > 0) ? -offset : 0
+        content
+            .offset(y: pullDownOffset)
+    }
+}
+
+private struct HeroTopControlsPaddingModifier: ViewModifier {
+    @ObservedObject var scrollState: LibraryHeroScrollState
+    let topSafeAreaInset: CGFloat
+    let reduceMotion: Bool
+
+    func body(content: Content) -> some View {
+        let headerTop = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
+        let headerRowHeight: CGFloat = 40
+        let offset = scrollState.offset
+        let pullDownStretch: CGFloat = (!reduceMotion && offset > 0) ? offset : 0
+        let heroScreenTopY = offset - pullDownStretch
+        let upwardCompensation = heroScreenTopY < 0 ? -heroScreenTopY : 0
+        content
+            .padding(.top, headerTop + headerRowHeight + 12 + upwardCompensation)
+    }
+}
+
 #Preview("Continue Watching Hero Pager") {
     let sample = MediaItem(
         title: "DUNE: PROPHECY",
@@ -993,13 +1098,14 @@ struct ScrollViewPanObserver: UIViewRepresentable {
 
     return ContinueWatchingHeroPager(
         items: [sample],
+        itemIDs: [sample.id],
         totalHistoryCount: 1,
         heroHeight: 540,
         topSafeAreaInset: 54,
-        scrollOffset: 0,
+        scrollState: LibraryHeroScrollState(),
         inlineController: HomeInlinePreviewController(),
-        resolvePosterURL: { _ in nil },
-        resolveLogoURL: { _ in nil },
+        posterURLs: [:],
+        logoURLs: [:],
         loadCachedLogoURL: { _ in nil },
         onCurrentIndexChanged: { _ in },
         onDraggingChanged: { _ in },

@@ -64,6 +64,73 @@ public enum PlaybackProgressPersistence {
 
     public static func syncState(for item: MediaItem, in context: ModelContext) {
         guard let stored = findStoredItem(for: item, in: context), stored !== item else { return }
+        applyState(from: stored, to: item)
+    }
+
+    /// 批量同步游离预览对象的播放/收藏状态：按 `sourceConnectionId` 一次性查库建索引，
+    /// 避免循环调用 `syncState(for:in:)` 引发 N+1 同步 SwiftData 查询。
+    public static func syncStates(for items: [MediaItem], in context: ModelContext) {
+        let detachedItems = items.filter { !$0.isDeleted && $0.modelContext !== context }
+        guard !detachedItems.isEmpty else { return }
+
+        let grouped = Dictionary(grouping: detachedItems, by: \.sourceConnectionId)
+        for (sourceConnectionId, group) in grouped {
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { candidate in
+                    candidate.sourceConnectionId == sourceConnectionId
+                }
+            )
+            guard let candidates = try? context.fetch(descriptor), !candidates.isEmpty else { continue }
+
+            var byServerId: [String: MediaItem] = [:]
+            var byURL: [String: MediaItem] = [:]
+            byServerId.reserveCapacity(candidates.count)
+            byURL.reserveCapacity(candidates.count)
+
+            for candidate in candidates where !candidate.isDeleted {
+                if let serverId = candidate.serverId, !serverId.isEmpty {
+                    if let existing = byServerId[serverId] {
+                        if isOlder(existing, candidate) {
+                            byServerId[serverId] = candidate
+                        }
+                    } else {
+                        byServerId[serverId] = candidate
+                    }
+                }
+            }
+
+            let needsURLLookup = group.contains { item in
+                guard let serverId = item.serverId, !serverId.isEmpty else { return true }
+                return byServerId[serverId] == nil
+            }
+            if needsURLLookup {
+                for candidate in candidates where !candidate.isDeleted {
+                    let urlKey = candidate.fileURL.standardizedFileURL.absoluteString
+                    if let existing = byURL[urlKey] {
+                        if isOlder(existing, candidate) {
+                            byURL[urlKey] = candidate
+                        }
+                    } else {
+                        byURL[urlKey] = candidate
+                    }
+                }
+            }
+
+            for item in group {
+                let stored: MediaItem?
+                if let serverId = item.serverId, !serverId.isEmpty, let match = byServerId[serverId] {
+                    stored = match
+                } else {
+                    stored = byURL[item.fileURL.standardizedFileURL.absoluteString]
+                }
+                if let stored, stored !== item {
+                    applyState(from: stored, to: item)
+                }
+            }
+        }
+    }
+
+    private static func applyState(from stored: MediaItem, to item: MediaItem) {
         item.isWatched = stored.isWatched
         item.lastPlaybackPosition = stored.lastPlaybackPosition
         item.lastPlayedAt = stored.lastPlayedAt

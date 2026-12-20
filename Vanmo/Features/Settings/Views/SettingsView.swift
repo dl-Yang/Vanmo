@@ -3,6 +3,7 @@ import VanmoCore
 
 struct SettingsView: View {
     @StateObject private var viewModel = SettingsViewModel()
+    @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var cloudSyncCoordinator: CloudSyncCoordinator
     @EnvironmentObject private var connectionsViewModel: ConnectionsViewModel
 
@@ -37,8 +38,6 @@ struct SettingsView: View {
             }
         }
         .task {
-            await viewModel.calculateCacheSize()
-            await viewModel.calculateMetadataCacheSize()
             viewModel.bindCloudSyncCoordinator(cloudSyncCoordinator)
         }
         .onChange(of: cloudSyncCoordinator.statusMessage) { _, message in
@@ -46,6 +45,14 @@ struct SettingsView: View {
         }
         .onChange(of: cloudSyncCoordinator.lastSyncAt) { _, _ in
             viewModel.bindCloudSyncCoordinator(cloudSyncCoordinator)
+        }
+        // `IsolatedTabHost` 使用 UIView.isHidden 常驻保活，切回设置时需主动刷新缓存大小。
+        .onReceive(appState.tabSelection.$selectedTab.removeDuplicates()) { tab in
+            guard tab == .settings else { return }
+            Task {
+                await viewModel.calculateCacheSize()
+                await viewModel.calculateMetadataCacheSize()
+            }
         }
     }
 
@@ -716,6 +723,7 @@ private struct CatAmberSlider: View {
     NavigationStack {
         SettingsView()
     }
+    .environmentObject(AppState())
     .environmentObject(CloudSyncCoordinator.shared)
     .environmentObject(ConnectionsViewModel())
     .preferredColorScheme(.dark)

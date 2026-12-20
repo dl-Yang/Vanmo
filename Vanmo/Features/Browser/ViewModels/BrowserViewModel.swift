@@ -50,6 +50,7 @@ final class ConnectionsViewModel: ObservableObject {
     @Published var scanToastMessage: String?
 
     private var connectionStatuses: [UUID: ConnectionStatus] = [:]
+    private var lastSavedConnectionDigests: [SavedConnectionDigest] = []
     private var modelContext: ModelContext?
     private var didAttemptAutoReconnect = false
     private var selectedConnectionFallback: SavedConnection?
@@ -62,6 +63,44 @@ final class ConnectionsViewModel: ObservableObject {
     private var activeLocalServices: [UUID: LocalFolderService] = [:]
 
     private static let activeMediaServerKey = "activeMediaServerConnectionID"
+
+    private struct SavedConnectionDigest: Equatable {
+        let id: UUID
+        let name: String
+        let typeRawValue: String
+        let host: String
+        let port: Int
+        let path: String?
+        let username: String?
+        let accountKey: String?
+        let bookmarkData: Data?
+        let lastConnectedAt: Date?
+        let lastSyncedAt: Date?
+        let addedAt: Date
+        let updatedAt: Date
+        let isFavorite: Bool
+        let deletedAt: Date?
+        let lastModifiedDeviceId: String?
+
+        init(_ connection: SavedConnection) {
+            id = connection.id
+            name = connection.name
+            typeRawValue = connection.typeRawValue
+            host = connection.host
+            port = connection.port
+            path = connection.path
+            username = connection.username
+            accountKey = connection.accountKey
+            bookmarkData = connection.bookmarkData
+            lastConnectedAt = connection.lastConnectedAt
+            lastSyncedAt = connection.lastSyncedAt
+            addedAt = connection.addedAt
+            updatedAt = connection.updatedAt
+            isFavorite = connection.isFavorite
+            deletedAt = connection.deletedAt
+            lastModifiedDeviceId = connection.lastModifiedDeviceId
+        }
+    }
 
     init() {
         if let raw = UserDefaults.standard.string(forKey: Self.activeMediaServerKey),
@@ -209,7 +248,12 @@ final class ConnectionsViewModel: ObservableObject {
                 from: try context.fetch(descriptor),
                 hiddenIDs: hiddenIDs
             )
-            savedConnections = ConnectionIdentity.hideDuplicates(visible, in: context)
+            let nextConnections = ConnectionIdentity.hideDuplicates(visible, in: context)
+            let nextDigests = nextConnections.map(SavedConnectionDigest.init)
+            if nextDigests != lastSavedConnectionDigests {
+                lastSavedConnectionDigests = nextDigests
+                savedConnections = nextConnections
+            }
             await reconcileActiveMediaServer()
             reconcileSelectedConnection()
         } catch {

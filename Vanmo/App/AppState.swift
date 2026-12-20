@@ -2,9 +2,20 @@ import SwiftUI
 import Combine
 import VanmoCore
 
+/// 独立的 Tab 选中态，避免切换 Tab 时触发 `AppState.objectWillChange` 导致 4 个已挂载 Tab 全部重绘。
+@MainActor
+final class AppTabSelection: ObservableObject {
+    @Published var selectedTab: AppTab = .library
+}
+
 @MainActor
 final class AppState: ObservableObject {
-    @Published var selectedTab: AppTab = .library
+    let tabSelection = AppTabSelection()
+
+    var selectedTab: AppTab {
+        get { tabSelection.selectedTab }
+        set { tabSelection.selectedTab = newValue }
+    }
     @Published var isPlayerPresented = false
     @Published var currentPlayingItem: MediaItem?
     @Published private(set) var promotedPlayerViewModel: PlayerViewModel?

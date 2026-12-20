@@ -65,6 +65,12 @@ struct CatGlassTabBar: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var activePillNamespace
+    /// 与 `TabView` 切页解耦的滑块视觉选中态，避免把页面出现与滑块弹簧动画绑定在同一事务。
+    @State private var visualSelectedTab: AppTab?
+
+    private var displayedTab: AppTab {
+        visualSelectedTab ?? selectedTab
+    }
 
     var body: some View {
         tabItemsRow
@@ -86,6 +92,15 @@ struct CatGlassTabBar: View {
                 y: 12
             )
             .padding(.horizontal, 12)
+            .onAppear {
+                visualSelectedTab = selectedTab
+            }
+            .onChange(of: selectedTab) { _, newValue in
+                guard visualSelectedTab != newValue else { return }
+                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
+                    visualSelectedTab = newValue
+                }
+            }
     }
 
     private var tabItemsRow: some View {
@@ -97,13 +112,15 @@ struct CatGlassTabBar: View {
     }
 
     private func tabItemButton(for tab: AppTab) -> some View {
-        let isSelected = selectedTab == tab
+        let isSelected = displayedTab == tab
         return Button {
             guard selectedTab != tab else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            // 先独立驱动滑块动画，再无动画切换 `selectedTab`，避免整棵 TabView 卷入弹簧事务。
             withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
-                selectedTab = tab
+                visualSelectedTab = tab
             }
+            selectedTab = tab
         } label: {
             VStack(spacing: isSelected ? 2 : 3) {
                 Image(tab.lgIconAssetName)

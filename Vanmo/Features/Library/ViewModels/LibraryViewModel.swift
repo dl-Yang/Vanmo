@@ -5,6 +5,8 @@ import VanmoCore
 @MainActor
 final class LibraryViewModel: ObservableObject {
     @Published private(set) var recentlyPlayed: [MediaItem] = []
+    @Published private(set) var continueWatchingPosterURLs: [UUID: URL] = [:]
+    @Published private(set) var continueWatchingLogoURLs: [UUID: URL] = [:]
     @Published private(set) var favorites: [MediaItem] = []
     @Published private(set) var totalFavoritesCount = 0
     @Published private(set) var favoriteMovieCount = 0
@@ -39,13 +41,20 @@ final class LibraryViewModel: ObservableObject {
     private let folderPreviewPageSize = 12
     private let homeCollectionCache = HomeCollectionCache.shared
     private var modelContext: ModelContext?
-    private var hasLoadedInitial = false
+    private(set) var hasLoadedInitial = false
     /// App 启动后是否已经向 Emby 拉过一次 live 数据并写入 SwiftData。
     /// 真值表示后续进入首页 / 切 tab 时不再触发网络请求。
     private var hasRefreshedLiveThisLaunch = false
     private var hasRestoredHomeCacheThisLaunch = false
+    static let continueWatchingPreviewLimit = 5
+
     private var resolvedEpisodePosterCache: [UUID: URL] = [:]
+    private var missingEpisodePosterIDs: Set<UUID> = []
     private var resolvedEpisodeLogoCache: [UUID: URL] = [:]
+    private var missingEpisodeLogoIDs: Set<UUID> = []
+    private var diskLogoCache: [UUID: URL] = [:]
+    private var checkedDiskLogoIDs: Set<UUID> = []
+    private var mediaCacheGeneration: UInt64 = 0
 
     var orderedEmbyConnections: [SavedConnection] {
         embyConnectionsById.values.sorted {
@@ -73,6 +82,9 @@ final class LibraryViewModel: ObservableObject {
         }
         if let cached = resolvedEpisodePosterCache[item.id] {
             return cached
+        }
+        if missingEpisodePosterIDs.contains(item.id) {
+            return item.portraitPosterURL
         }
         if let seriesId = item.seriesId,
            let connectionId = item.sourceConnectionId {
@@ -106,6 +118,7 @@ final class LibraryViewModel: ObservableObject {
                 }
             }
         }
+        missingEpisodePosterIDs.insert(item.id)
         return item.portraitPosterURL
     }
 
@@ -116,9 +129,13 @@ final class LibraryViewModel: ObservableObject {
         if let cached = resolvedEpisodeLogoCache[item.id] {
             return cached
         }
+        if missingEpisodeLogoIDs.contains(item.id) {
+            return nil
+        }
         guard item.mediaType == .tvEpisode,
               let seriesId = item.seriesId,
               let connectionId = item.sourceConnectionId else {
+            missingEpisodeLogoIDs.insert(item.id)
             return nil
         }
         for items in folderPreviews.values {
@@ -140,14 +157,26 @@ final class LibraryViewModel: ObservableObject {
                 return url
             }
         }
+        missingEpisodeLogoIDs.insert(item.id)
         return nil
     }
 
     func loadCachedLogoURL(for item: MediaItem) async -> URL? {
+        if let preResolved = continueWatchingLogoURLs[item.id] {
+            return preResolved
+        }
         if let syncLogo = resolvedLogoURL(for: item, in: modelContext) {
             return syncLogo
         }
+        if let cached = diskLogoCache[item.id] {
+            return cached
+        }
+        if checkedDiskLogoIDs.contains(item.id) {
+            return nil
+        }
         // 在首个 await 前同步构造好 Sendable key，避免跨挂起点访问可能被删除的 @Model。
+        let generation = mediaCacheGeneration
+        let itemID = item.id
         let itemKey = MetadataCacheKey.from(item)
         let seriesKey: MetadataCacheKey? = {
             guard item.mediaType == .tvEpisode, let seriesId = item.seriesId else { return nil }
@@ -165,16 +194,69 @@ final class LibraryViewModel: ObservableObject {
         guard let rootDir = try? await cache.rootDirectoryURL() else {
             return nil
         }
+        guard generation == mediaCacheGeneration,
+              recentlyPlayed.prefix(Self.continueWatchingPreviewLimit).contains(where: { $0.id == itemID }) else {
+            return nil
+        }
         if let record = await cache.load(for: itemKey),
            let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            guard generation == mediaCacheGeneration,
+                  recentlyPlayed.prefix(Self.continueWatchingPreviewLimit).contains(where: { $0.id == itemID }) else {
+                return nil
+            }
+            diskLogoCache[itemID] = url
+            checkedDiskLogoIDs.insert(itemID)
+            continueWatchingLogoURLs[itemID] = url
             return url
         }
         if let seriesKey,
            let record = await cache.load(for: seriesKey),
            let url = record.resolvedLogoURL(rootDirectory: rootDir) {
+            guard generation == mediaCacheGeneration,
+                  recentlyPlayed.prefix(Self.continueWatchingPreviewLimit).contains(where: { $0.id == itemID }) else {
+                return nil
+            }
+            diskLogoCache[itemID] = url
+            checkedDiskLogoIDs.insert(itemID)
+            continueWatchingLogoURLs[itemID] = url
             return url
         }
+        guard generation == mediaCacheGeneration else { return nil }
+        checkedDiskLogoIDs.insert(itemID)
         return nil
+    }
+
+    private func invalidateEpisodeMediaMissCaches(includeDiskLogos: Bool = false) {
+        missingEpisodePosterIDs.removeAll()
+        missingEpisodeLogoIDs.removeAll()
+        if includeDiskLogos {
+            mediaCacheGeneration &+= 1
+            checkedDiskLogoIDs.removeAll()
+        }
+    }
+
+    private func refreshResolvedContinueWatchingMedia(in context: ModelContext?) {
+        let visibleItems = recentlyPlayed.prefix(Self.continueWatchingPreviewLimit)
+        var posters: [UUID: URL] = [:]
+        var logos: [UUID: URL] = [:]
+        posters.reserveCapacity(visibleItems.count)
+        logos.reserveCapacity(visibleItems.count)
+
+        for item in visibleItems {
+            if let poster = resolvedPortraitPosterURL(for: item, in: context) {
+                posters[item.id] = poster
+            }
+            if let logo = resolvedLogoURL(for: item, in: context) ?? diskLogoCache[item.id] {
+                logos[item.id] = logo
+            }
+        }
+
+        if continueWatchingPosterURLs != posters {
+            continueWatchingPosterURLs = posters
+        }
+        if continueWatchingLogoURLs != logos {
+            continueWatchingLogoURLs = logos
+        }
     }
 
     var hasActiveFilters: Bool {
@@ -196,8 +278,7 @@ final class LibraryViewModel: ObservableObject {
 
     func previewItems(for folder: CollectionFolder) -> [MediaItem] {
         let key = folderCacheKey(for: folder)
-        let items = folderPreviews[key] ?? scannedFolderPreviews[key] ?? []
-        return sortedByNewestFirst(items)
+        return folderPreviews[key] ?? scannedFolderPreviews[key] ?? []
     }
 
     /// Drop in-memory MediaItem references before `modelContext.delete`, matching macOS.
@@ -225,6 +306,9 @@ final class LibraryViewModel: ObservableObject {
         folderBookmarks.removeAll { $0.connectionId == connectionId }
         resolvedEpisodePosterCache.removeAll()
         resolvedEpisodeLogoCache.removeAll()
+        diskLogoCache.removeAll()
+        invalidateEpisodeMediaMissCaches(includeDiskLogos: true)
+        refreshResolvedContinueWatchingMedia(in: modelContext)
     }
 
     /// 首页展示的媒体库：仅保留电影 / 电视剧类型，并隐藏确定为空的媒体库。
@@ -273,10 +357,14 @@ final class LibraryViewModel: ObservableObject {
         defer { isLoading = false }
 
         do {
-            try await reloadHighlights(in: context, connections: connections)
-            try loadScannedLibraries(connections: connections, in: context)
-            try loadFolderBookmarks(connections: connections, in: context)
             await restoreHomeCacheIfNeeded(connections: connections)
+            let playedChanged = try await reloadHighlights(in: context, connections: connections)
+            try await loadScannedLibraries(connections: connections, in: context)
+            try loadFolderBookmarks(connections: connections, in: context)
+            invalidateEpisodeMediaMissCaches()
+            if !playedChanged {
+                refreshResolvedContinueWatchingMedia(in: context)
+            }
             updateLibraryEmptyState(connections: connections)
 
             if !hasRefreshedLiveThisLaunch {
@@ -300,14 +388,19 @@ final class LibraryViewModel: ObservableObject {
         guard let context = modelContext else { return }
 
         do {
+            invalidateEpisodeMediaMissCaches(includeDiskLogos: true)
             await refreshEmbyAndPersist(
                 connections: connections,
                 in: context,
                 refreshFolderPreviews: true
             )
-            try await reloadHighlights(in: context, connections: connections)
-            try loadScannedLibraries(connections: connections, in: context)
+            let playedChanged = try await reloadHighlights(in: context, connections: connections)
+            try await loadScannedLibraries(connections: connections, in: context)
             try loadFolderBookmarks(connections: connections, in: context)
+            invalidateEpisodeMediaMissCaches()
+            if !playedChanged {
+                refreshResolvedContinueWatchingMedia(in: context)
+            }
             updateLibraryEmptyState(connections: connections)
         } catch {
             errorMessage = error.localizedDescription
@@ -318,15 +411,20 @@ final class LibraryViewModel: ObservableObject {
     /// 首页服务器状态胶囊手动触发：强制重新拉取 live 数据并刷新 SwiftData。
     func refreshEmbyHome(connections: [SavedConnection]) async {
         guard let context = modelContext else { return }
+        invalidateEpisodeMediaMissCaches(includeDiskLogos: true)
         await refreshEmbyAndPersist(
             connections: connections,
             in: context,
             refreshFolderPreviews: true
         )
         do {
-            try await reloadHighlights(in: context, connections: connections)
-            try loadScannedLibraries(connections: connections, in: context)
+            let playedChanged = try await reloadHighlights(in: context, connections: connections)
+            try await loadScannedLibraries(connections: connections, in: context)
             try loadFolderBookmarks(connections: connections, in: context)
+            invalidateEpisodeMediaMissCaches()
+            if !playedChanged {
+                refreshResolvedContinueWatchingMedia(in: context)
+            }
         } catch {
             errorMessage = error.localizedDescription
             showError = true
@@ -362,16 +460,14 @@ final class LibraryViewModel: ObservableObject {
     /// 退出全屏播放器后立即刷新本地「继续观看」列表及首页预览缓存中的播放进度。
     func refreshPlaybackProgressAfterDismiss(connections: [SavedConnection]) async {
         guard let context = modelContext else { return }
+        var previewItemsToSync: [MediaItem] = []
         for items in folderPreviews.values {
-            for previewItem in items {
-                PlaybackProgressPersistence.syncState(for: previewItem, in: context)
-            }
+            previewItemsToSync.append(contentsOf: items)
         }
         for items in scannedFolderPreviews.values {
-            for previewItem in items {
-                PlaybackProgressPersistence.syncState(for: previewItem, in: context)
-            }
+            previewItemsToSync.append(contentsOf: items)
         }
+        PlaybackProgressPersistence.syncStates(for: previewItemsToSync, in: context)
         do {
             try await reloadHighlights(in: context, connections: connections)
         } catch {
@@ -524,25 +620,53 @@ final class LibraryViewModel: ObservableObject {
                 inFlight += 1
             }
 
+            var pendingPreviews: [String: [MediaItem]] = [:]
+            var pendingCounts: [String: Int] = [:]
+            var lastFlushAt = CFAbsoluteTimeGetCurrent()
+
+            @MainActor func flushPendingIfNeeded(force: Bool) {
+                guard !pendingPreviews.isEmpty || !pendingCounts.isEmpty else { return }
+                let elapsed = CFAbsoluteTimeGetCurrent() - lastFlushAt
+                guard force || pendingPreviews.count >= 3 || elapsed >= 0.12 else { return }
+                var nextPreviews = folderPreviews
+                var nextCounts = folderTotalCounts
+                for (key, value) in pendingPreviews {
+                    nextPreviews[key] = value
+                }
+                for (key, value) in pendingCounts {
+                    nextCounts[key] = value
+                }
+                pendingPreviews.removeAll(keepingCapacity: true)
+                pendingCounts.removeAll(keepingCapacity: true)
+                lastFlushAt = CFAbsoluteTimeGetCurrent()
+                folderPreviews = nextPreviews
+                folderTotalCounts = nextCounts
+                invalidateEpisodeMediaMissCaches()
+                refreshResolvedContinueWatchingMedia(in: modelContext)
+            }
+
             for await (key, folderName, page) in group {
                 inFlight -= 1
                 if let page {
-                    folderPreviews[key] = page.items.map { serverItem in
+                    let mapped = page.items.map { serverItem in
                         let item = ServerMediaItemMapper.makeMediaItem(from: serverItem)
                         item.sourceConnectionId = connectionId
                         return item
                     }
-                    folderTotalCounts[key] = page.totalRecordCount
+                    pendingPreviews[key] = sortedByNewestFirst(mapped)
+                    pendingCounts[key] = page.totalRecordCount
                 } else {
-                    folderPreviews[key] = []
+                    pendingPreviews[key] = []
                     VanmoLogger.network.error("[LibraryHome] folder preview failed for \(folderName)")
                 }
+                flushPendingIfNeeded(force: false)
 
                 if let folder = iterator.next() {
                     submit(folder)
                     inFlight += 1
                 }
             }
+            flushPendingIfNeeded(force: true)
         }
     }
 
@@ -584,11 +708,12 @@ final class LibraryViewModel: ObservableObject {
 
             for folderCache in connectionCache.folders {
                 let key = folderCacheKey(connectionId: connection.id, folderId: folderCache.id)
-                restoredPreviewsByFolder[key] = folderCache.preview.map { cache in
+                let mapped = folderCache.preview.map { cache in
                     let item = makePreviewItem(from: cache)
                     item.sourceConnectionId = connection.id
                     return item
                 }
+                restoredPreviewsByFolder[key] = sortedByNewestFirst(mapped)
                 if let totalCount = folderCache.totalCount {
                     restoredTotalCountsByFolder[key] = totalCount
                 }
@@ -711,7 +836,9 @@ final class LibraryViewModel: ObservableObject {
             )
             do {
                 try await self.reloadHighlights(in: context, connections: connections)
-                try self.loadScannedLibraries(connections: connections, in: context)
+                try await self.loadScannedLibraries(connections: connections, in: context)
+                self.invalidateEpisodeMediaMissCaches()
+                self.refreshResolvedContinueWatchingMedia(in: context)
             } catch {
                 self.errorMessage = error.localizedDescription
                 self.showError = true
@@ -780,32 +907,112 @@ final class LibraryViewModel: ObservableObject {
 
     // MARK: - SwiftData Read
 
+    private struct ScannedShowPreviewDTO: Sendable {
+        let title: String
+        let fileURL: URL
+        let fileSize: Int64
+        let duration: TimeInterval
+        let posterURL: URL?
+        let backdropURL: URL?
+        let year: Int?
+        let rating: Double?
+        let showTitle: String?
+        let sourceConnectionId: UUID?
+        let serverId: String?
+        let addedAt: Date
+    }
+
+    private struct ScannedConnectionSnapshot: Sendable {
+        let connectionId: UUID
+        let moviePreviewIDs: [PersistentIdentifier]
+        let movieTotalCount: Int
+        let showPreviews: [ScannedShowPreviewDTO]
+        let showTotalCount: Int
+    }
+
     private func loadScannedLibraries(
         connections: [SavedConnection],
         in context: ModelContext
-    ) throws {
+    ) async throws {
         let scannedConnections = scannableConnections(from: connections)
         guard !scannedConnections.isEmpty else {
-            scannedLibraryFolders = [:]
-            scannedConnectionsById = [:]
-            scannedFolderPreviews = [:]
-            scannedFolderTotalCounts = [:]
+            if !scannedLibraryFolders.isEmpty { scannedLibraryFolders = [:] }
+            if !scannedConnectionsById.isEmpty { scannedConnectionsById = [:] }
+            if !scannedFolderPreviews.isEmpty { scannedFolderPreviews = [:] }
+            if !scannedFolderTotalCounts.isEmpty { scannedFolderTotalCounts = [:] }
             return
         }
 
-        let descriptor = FetchDescriptor<MediaItem>(
-            sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
-        )
-        let allItems = try context.fetch(descriptor)
+        let container = context.container
+        let connectionIDs = scannedConnections.map(\.id)
+        let previewLimit = folderPreviewPageSize
 
+        let snapshots = try await Task.detached(priority: .userInitiated) {
+            let bgCtx = ModelContext(container)
+            var results: [ScannedConnectionSnapshot] = []
+            results.reserveCapacity(connectionIDs.count)
+
+            for connectionId in connectionIDs {
+                let descriptor = FetchDescriptor<MediaItem>(
+                    predicate: #Predicate<MediaItem> {
+                        $0.sourceConnectionId == connectionId
+                    },
+                    sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
+                )
+                let items = try bgCtx.fetch(descriptor)
+                guard !items.isEmpty else {
+                    results.append(ScannedConnectionSnapshot(
+                        connectionId: connectionId,
+                        moviePreviewIDs: [],
+                        movieTotalCount: 0,
+                        showPreviews: [],
+                        showTotalCount: 0
+                    ))
+                    continue
+                }
+
+                let movieItems = items.filter { $0.mediaType == .movie }
+                let showItems = ScannedShowGrouping.previewItems(from: items)
+                    .sorted { $0.addedAt > $1.addedAt }
+                // `ScannedShowGrouping.previewItems` 返回未插入 context 的临时对象，
+                // 不可跨线程传递 `persistentModelID`，改用 Sendable DTO 带回主线程实例化。
+                let showDTOs = showItems.prefix(previewLimit).map { item in
+                    ScannedShowPreviewDTO(
+                        title: item.title,
+                        fileURL: item.fileURL,
+                        fileSize: item.fileSize,
+                        duration: item.duration,
+                        posterURL: item.posterURL,
+                        backdropURL: item.backdropURL,
+                        year: item.year,
+                        rating: item.rating,
+                        showTitle: item.showTitle,
+                        sourceConnectionId: item.sourceConnectionId,
+                        serverId: item.serverId,
+                        addedAt: item.addedAt
+                    )
+                }
+
+                results.append(ScannedConnectionSnapshot(
+                    connectionId: connectionId,
+                    moviePreviewIDs: Array(movieItems.prefix(previewLimit).map(\.persistentModelID)),
+                    movieTotalCount: movieItems.count,
+                    showPreviews: Array(showDTOs),
+                    showTotalCount: showItems.count
+                ))
+            }
+            return results
+        }.value
+
+        let connectionsLookup = Dictionary(uniqueKeysWithValues: scannedConnections.map { ($0.id, $0) })
         var foldersByConnection: [UUID: [CollectionFolder]] = [:]
         var connectionsById: [UUID: SavedConnection] = [:]
         var previewsByFolder: [String: [MediaItem]] = [:]
         var totalCountsByFolder: [String: Int] = [:]
 
-        for connection in scannedConnections {
-            let items = allItems.filter { $0.sourceConnectionId == connection.id }
-            guard !items.isEmpty else {
+        for snapshot in snapshots {
+            guard let connection = connectionsLookup[snapshot.connectionId] else { continue }
+            guard snapshot.movieTotalCount > 0 || snapshot.showTotalCount > 0 else {
                 LibraryScanDebugLog.scan(
                     "home hide conn=\(LibraryScanDebugLog.shortID(connection.id)) type=\(connection.type.rawValue) reason=noItems"
                 )
@@ -813,8 +1020,7 @@ final class LibraryViewModel: ObservableObject {
             }
 
             var folders: [CollectionFolder] = []
-            let movieItems = items.filter { $0.mediaType == .movie }
-            if !movieItems.isEmpty {
+            if snapshot.movieTotalCount > 0 {
                 let folder = makeScannedFolder(
                     id: scannedFolderId(connectionId: connection.id, collectionType: .movies),
                     name: L10n.tr("电影"),
@@ -823,12 +1029,11 @@ final class LibraryViewModel: ObservableObject {
                 )
                 folders.append(folder)
                 let key = folderCacheKey(for: folder)
-                previewsByFolder[key] = newestPreviewSlice(from: movieItems)
-                totalCountsByFolder[key] = movieItems.count
+                previewsByFolder[key] = snapshot.moviePreviewIDs.compactMap { context.model(for: $0) as? MediaItem }
+                totalCountsByFolder[key] = snapshot.movieTotalCount
             }
 
-            let showItems = ScannedShowGrouping.previewItems(from: items)
-            if !showItems.isEmpty {
+            if snapshot.showTotalCount > 0 {
                 let folder = makeScannedFolder(
                     id: scannedFolderId(connectionId: connection.id, collectionType: .tvshows),
                     name: L10n.tr("电视剧"),
@@ -837,8 +1042,25 @@ final class LibraryViewModel: ObservableObject {
                 )
                 folders.append(folder)
                 let key = folderCacheKey(for: folder)
-                previewsByFolder[key] = newestPreviewSlice(from: showItems)
-                totalCountsByFolder[key] = showItems.count
+                previewsByFolder[key] = snapshot.showPreviews.map { dto in
+                    let item = MediaItem(
+                        title: dto.title,
+                        fileURL: dto.fileURL,
+                        mediaType: .tvShow,
+                        fileSize: dto.fileSize,
+                        duration: dto.duration
+                    )
+                    item.posterURL = dto.posterURL
+                    item.backdropURL = dto.backdropURL
+                    item.year = dto.year
+                    item.rating = dto.rating
+                    item.showTitle = dto.showTitle
+                    item.sourceConnectionId = dto.sourceConnectionId
+                    item.serverId = dto.serverId
+                    item.addedAt = dto.addedAt
+                    return item
+                }
+                totalCountsByFolder[key] = snapshot.showTotalCount
             }
 
             guard !folders.isEmpty else { continue }
@@ -846,10 +1068,38 @@ final class LibraryViewModel: ObservableObject {
             connectionsById[connection.id] = connection
         }
 
-        scannedLibraryFolders = foldersByConnection
-        scannedConnectionsById = connectionsById
-        scannedFolderPreviews = previewsByFolder
-        scannedFolderTotalCounts = totalCountsByFolder
+        let sameCounts = scannedFolderTotalCounts == totalCountsByFolder
+        let sameFolderIDs = Set(scannedLibraryFolders.keys) == Set(foldersByConnection.keys)
+            && foldersByConnection.allSatisfy { connId, nextFolders in
+                let currentFolders = scannedLibraryFolders[connId] ?? []
+                return currentFolders.count == nextFolders.count
+                    && zip(currentFolders, nextFolders).allSatisfy { $0.id == $1.id && $0.name == $1.name }
+            }
+        let samePreviews = sameFolderIDs
+            && Set(scannedFolderPreviews.keys) == Set(previewsByFolder.keys)
+            && previewsByFolder.allSatisfy { key, nextItems in
+                let currentItems = scannedFolderPreviews[key] ?? []
+                return currentItems.count == nextItems.count
+                    && zip(currentItems, nextItems).allSatisfy { lhs, rhs in
+                        lhs.serverId == rhs.serverId
+                            && lhs.title == rhs.title
+                            && lhs.posterURL == rhs.posterURL
+                            && lhs.addedAt == rhs.addedAt
+                    }
+            }
+
+        if !sameFolderIDs {
+            scannedLibraryFolders = foldersByConnection
+        }
+        if Set(scannedConnectionsById.keys) != Set(connectionsById.keys) {
+            scannedConnectionsById = connectionsById
+        }
+        if !samePreviews {
+            scannedFolderPreviews = previewsByFolder
+        }
+        if !sameCounts {
+            scannedFolderTotalCounts = totalCountsByFolder
+        }
         LibraryScanDebugLog.scan(
             "home platform=ios visibleConnections=\(foldersByConnection.count) movieRows=\(foldersByConnection.values.flatMap { $0 }.filter { $0.collectionType == .movies }.count) showRows=\(foldersByConnection.values.flatMap { $0 }.filter { $0.collectionType == .tvshows }.count)"
         )
@@ -863,8 +1113,14 @@ final class LibraryViewModel: ObservableObject {
         let descriptor = FetchDescriptor<FolderBookmark>(
             sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
         )
-        folderBookmarks = try context.fetch(descriptor).filter { bookmark in
+        let nextBookmarks = try context.fetch(descriptor).filter { bookmark in
             bookmark.deletedAt == nil && activeConnectionIds.contains(bookmark.connectionId)
+        }
+        let isSame = nextBookmarks.count == folderBookmarks.count && zip(nextBookmarks, folderBookmarks).allSatisfy { lhs, rhs in
+            lhs.id == rhs.id && lhs.title == rhs.title && lhs.connectionName == rhs.connectionName && lhs.path == rhs.path
+        }
+        if !isSame {
+            folderBookmarks = nextBookmarks
         }
     }
 
@@ -895,23 +1151,40 @@ final class LibraryViewModel: ObservableObject {
         items.sorted { $0.addedAt > $1.addedAt }
     }
 
-    private func newestPreviewSlice(from items: [MediaItem]) -> [MediaItem] {
-        Array(sortedByNewestFirst(items).prefix(folderPreviewPageSize))
-    }
-
+    @discardableResult
     private func reloadHighlights(
         in context: ModelContext,
         connections: [SavedConnection]
-    ) async throws {
+    ) async throws -> Bool {
         let snapshot = try await loadHighlightSnapshot(
             in: context,
             connections: connections
         )
-        recentlyPlayed = snapshot.playedIds.compactMap { context.model(for: $0) as? MediaItem }
-        favorites = snapshot.favoriteIds.compactMap { context.model(for: $0) as? MediaItem }
-        totalFavoritesCount = snapshot.favoriteTotal
-        favoriteMovieCount = snapshot.favoriteMovieCount
-        favoriteTVShowCount = snapshot.favoriteTVShowCount
+        let nextPlayed = snapshot.playedIds.compactMap { context.model(for: $0) as? MediaItem }
+        let nextFavorites = snapshot.favoriteIds.compactMap { context.model(for: $0) as? MediaItem }
+
+        let playedChanged = nextPlayed.count != recentlyPlayed.count
+            || zip(nextPlayed, recentlyPlayed).contains { $0.persistentModelID != $1.persistentModelID }
+        if playedChanged {
+            recentlyPlayed = nextPlayed
+            refreshResolvedContinueWatchingMedia(in: context)
+        }
+
+        let favoritesChanged = nextFavorites.count != favorites.count
+            || zip(nextFavorites, favorites).contains { $0.persistentModelID != $1.persistentModelID }
+        if favoritesChanged {
+            favorites = nextFavorites
+        }
+        if totalFavoritesCount != snapshot.favoriteTotal {
+            totalFavoritesCount = snapshot.favoriteTotal
+        }
+        if favoriteMovieCount != snapshot.favoriteMovieCount {
+            favoriteMovieCount = snapshot.favoriteMovieCount
+        }
+        if favoriteTVShowCount != snapshot.favoriteTVShowCount {
+            favoriteTVShowCount = snapshot.favoriteTVShowCount
+        }
+        return playedChanged
     }
 
     private func loadHighlightSnapshot(
@@ -990,13 +1263,16 @@ final class LibraryViewModel: ObservableObject {
         let hasScannedLibraryFolders = scannedLibraryFolders.values.contains { !$0.isEmpty }
         let hasFolderBookmarks = !folderBookmarks.isEmpty
         let hasRelevantConnection = !connections.isEmpty
-        isLibraryEmpty =
+        let nextIsEmpty =
             recentlyPlayed.isEmpty &&
             favorites.isEmpty &&
             !hasCollectionFolders &&
             !hasScannedLibraryFolders &&
             !hasFolderBookmarks &&
             !hasRelevantConnection
+        if isLibraryEmpty != nextIsEmpty {
+            isLibraryEmpty = nextIsEmpty
+        }
     }
 
     private func embyLikeConnections(from connections: [SavedConnection]) -> [SavedConnection] {

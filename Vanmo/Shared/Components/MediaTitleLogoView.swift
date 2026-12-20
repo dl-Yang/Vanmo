@@ -58,7 +58,7 @@ struct MediaTitleLogoView: View {
                     .opacity(isLogoLoaded ? 1 : 0)
             }
 
-            if let logoURL, logoURL != displayedLogoURL {
+            if let logoURL, let currentDisplayedURL = displayedLogoURL, logoURL != currentDisplayedURL {
                 KFImage(logoURL)
                     .onSuccess { _ in
                         displayedLogoURL = logoURL

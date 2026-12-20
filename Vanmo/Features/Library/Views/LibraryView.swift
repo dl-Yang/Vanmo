@@ -12,6 +12,9 @@ struct LibraryView: View {
     @EnvironmentObject private var connectionsViewModel: ConnectionsViewModel
     @StateObject private var viewModel = LibraryViewModel()
     @StateObject private var inlinePreviewController = HomeInlinePreviewController()
+    // 使用 @State 而非 @StateObject，防止滚动偏移每帧广播 objectWillChange 导致整个 LibraryView.body 重算。
+    @State private var heroScrollState = LibraryHeroScrollState()
+    @State private var headerScrollState = LibraryHeaderScrollState()
 
     @State private var syncToastMessage: String?
     @State private var selectedMediaItemID: UUID?
@@ -27,11 +30,13 @@ struct LibraryView: View {
     @State private var isUserScrolling = false
     @State private var activeScrollObserverIDs: Set<UUID> = []
     @State private var scrollSettleTask: Task<Void, Never>?
-    @State private var scrollOffset: CGFloat = 0
+    @State private var tabReturnRefreshTask: Task<Void, Never>?
+    @State private var hasCompletedInitialTask = false
+    @State private var lastObservedFavoriteChangeCount = 0
     @State private var topSafeAreaInset: CGFloat = 0
     @State private var screenHeight: CGFloat = 852
 
-    private let continueWatchingMaxPages = 5
+    private let continueWatchingMaxPages = LibraryViewModel.continueWatchingPreviewLimit
 
     private var visibleContinueWatchingItems: [MediaItem] {
         Array(viewModel.recentlyPlayed.prefix(continueWatchingMaxPages))
@@ -58,7 +63,6 @@ struct LibraryView: View {
             hasContinueWatching: hasContinueWatchingSection,
             isLibraryViewVisible: isLibraryViewVisible,
             scenePhase: scenePhase,
-            selectedTab: appState.selectedTab,
             isPlayerPresented: appState.isPlayerPresented,
             isContinueWatchingVisibleInScroll: isContinueWatchingVisibleInScroll,
             isPagerDragging: isPagerDragging,
@@ -115,18 +119,29 @@ struct LibraryView: View {
                 isLibraryViewVisible = false
                 scrollSettleTask?.cancel()
                 scrollSettleTask = nil
+                tabReturnRefreshTask?.cancel()
+                tabReturnRefreshTask = nil
                 isUserScrolling = false
                 activeScrollObserverIDs.removeAll()
                 inlinePreviewController.stop(reason: "libraryDisappear")
             }
             .task {
+                guard !hasCompletedInitialTask else { return }
                 viewModel.setModelContext(modelContext)
                 await connectionsViewModel.loadSavedConnections()
+                guard !Task.isCancelled else { return }
+                let initialFavoriteCount = appState.favoriteChangeCount
                 await viewModel.loadInitialSections(connections: connectionsViewModel.savedConnections)
+                guard !Task.isCancelled else { return }
                 viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
+                lastObservedFavoriteChangeCount = max(lastObservedFavoriteChangeCount, initialFavoriteCount)
+                if viewModel.hasLoadedInitial {
+                    hasCompletedInitialTask = true
+                }
                 syncInlinePlaybackEligibility()
             }
-            .onChange(of: appState.favoriteChangeCount) { _, _ in
+            .onChange(of: appState.favoriteChangeCount) { _, newValue in
+                lastObservedFavoriteChangeCount = newValue
                 Task {
                     await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
                 }
@@ -139,11 +154,29 @@ struct LibraryView: View {
                     syncInlinePlaybackEligibility()
                 }
             }
-            .onChange(of: appState.selectedTab) { _, newValue in
-                guard newValue == .library else { return }
-                viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
-                Task {
-                    await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
+            .onReceive(appState.tabSelection.$selectedTab.removeDuplicates()) { newValue in
+                tabReturnRefreshTask?.cancel()
+                tabReturnRefreshTask = nil
+                guard newValue == .library else {
+                    scrollSettleTask?.cancel()
+                    scrollSettleTask = nil
+                    isUserScrolling = false
+                    activeScrollObserverIDs.removeAll()
+                    inlinePreviewController.stop(reason: "tabSwitched")
+                    return
+                }
+                guard hasCompletedInitialTask else { return }
+                tabReturnRefreshTask = Task { @MainActor in
+                    // 让出 Tab 切换滑块动画帧（~260ms），避免在切回首页瞬间主线程同步查库引发掉帧。
+                    try? await Task.sleep(for: .milliseconds(260))
+                    guard !Task.isCancelled, appState.selectedTab == .library else { return }
+                    viewModel.refreshFolderBookmarks(connections: connectionsViewModel.savedConnections)
+                    let latestFavoriteCount = appState.favoriteChangeCount
+                    if latestFavoriteCount != lastObservedFavoriteChangeCount {
+                        lastObservedFavoriteChangeCount = max(lastObservedFavoriteChangeCount, latestFavoriteCount)
+                        await viewModel.refreshFavoritesAfterChange(connections: connectionsViewModel.savedConnections)
+                    }
+                    syncInlinePlaybackEligibility()
                 }
             }
             .onChange(of: appState.isPlayerPresented) { wasPresented, isPresented in
@@ -155,6 +188,14 @@ struct LibraryView: View {
             }
             .onChange(of: inlineEligibilityKey) { _, _ in
                 syncInlinePlaybackEligibility()
+            }
+            .onChange(of: hasContinueWatchingSection) { _, hasSection in
+                let nextProgress: CGFloat = hasSection
+                    ? min(max((-heroScrollState.offset - 36) / 80, 0), 1)
+                    : 1
+                if headerScrollState.progress != nextProgress {
+                    headerScrollState.progress = nextProgress
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .connectionLocalMediaWillDelete)) { notification in
                 guard let connectionId = notification.object as? UUID else { return }
@@ -183,9 +224,23 @@ struct LibraryView: View {
             mainContentLayer
 
             if !viewModel.isLibraryEmpty {
-                floatingTopHeader
-                    .ignoresSafeArea(edges: .top)
-                    .zIndex(2)
+                LibraryFloatingTopHeader(
+                    scrollState: headerScrollState,
+                    hasContinueWatchingSection: hasContinueWatchingSection,
+                    topSafeAreaInset: topSafeAreaInset,
+                    onSearchTap: {
+#if DEBUG
+                        VanmoLogger.library.info("[Debug][Home] searchTap")
+#endif
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        inlinePreviewController.stop(reason: "openSearch")
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
+                            appState.focusSearch()
+                        }
+                    }
+                )
+                .ignoresSafeArea(edges: .top)
+                .zIndex(2)
             }
 
             syncToastOverlay
@@ -219,8 +274,21 @@ struct LibraryView: View {
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.frame(in: .named("libraryHomeScroll")).minY
                     } action: { offset in
-                        let delta = abs(offset - scrollOffset)
-                        scrollOffset = offset
+                        let delta = abs(offset - heroScrollState.lastObservedOffset)
+                        heroScrollState.lastObservedOffset = offset
+                        let isHeroPotentiallyVisible = offset > -(heroHeight + 80)
+                        if (isHeroPotentiallyVisible && abs(offset - heroScrollState.offset) > 0.25)
+                            || (offset == 0 && heroScrollState.offset != 0) {
+                            heroScrollState.offset = offset
+                        }
+                        let nextProgress: CGFloat = hasContinueWatchingSection
+                            ? min(max((-offset - 36) / 80, 0), 1)
+                            : 1
+                        if abs(nextProgress - headerScrollState.progress) > 0.01
+                            || (nextProgress == 0 && headerScrollState.progress != 0)
+                            || (nextProgress == 1 && headerScrollState.progress != 1) {
+                            headerScrollState.progress = nextProgress
+                        }
                         if delta > 1.5 {
                             if !isUserScrolling {
                                 isUserScrolling = true
@@ -262,21 +330,20 @@ struct LibraryView: View {
     // MARK: - Library Content
 
     private var libraryContent: some View {
-        LazyVStack(alignment: .leading, spacing: 22) {
+        // 顶层分区数量少且固定，使用 VStack 避免切回 Tab 时 LazyVStack 重跑 measureEstimates 触发 CoreText 整形卡顿。
+        VStack(alignment: .leading, spacing: 22) {
             if hasContinueWatchingSection {
+                let visibleItems = visibleContinueWatchingItems
                 ContinueWatchingHeroPager(
-                    items: visibleContinueWatchingItems,
+                    items: visibleItems,
+                    itemIDs: visibleItems.map(\.id),
                     totalHistoryCount: viewModel.recentlyPlayed.count,
                     heroHeight: heroHeight,
                     topSafeAreaInset: topSafeAreaInset,
-                    scrollOffset: scrollOffset,
+                    scrollState: heroScrollState,
                     inlineController: inlinePreviewController,
-                    resolvePosterURL: { item in
-                        viewModel.resolvedPortraitPosterURL(for: item, in: modelContext)
-                    },
-                    resolveLogoURL: { item in
-                        viewModel.resolvedLogoURL(for: item, in: modelContext)
-                    },
+                    posterURLs: viewModel.continueWatchingPosterURLs,
+                    logoURLs: viewModel.continueWatchingLogoURLs,
                     loadCachedLogoURL: { item in
                         await viewModel.loadCachedLogoURL(for: item)
                     },
@@ -342,79 +409,6 @@ struct LibraryView: View {
 
     private func usesServerCollectionAPI(_ connection: SavedConnection) -> Bool {
         connection.type == .emby || connection.type == .jellyfin
-    }
-
-    // MARK: - Floating Top Header (No Sync Status Pill)
-
-    private var floatingTopHeader: some View {
-        let headerTopPadding = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
-        let scrollProgress: CGFloat = hasContinueWatchingSection
-            ? min(max((-scrollOffset - 36) / 80, 0), 1)
-            : 1
-        let titleColor: Color = (hasContinueWatchingSection && scrollProgress < 0.5)
-            ? CatDesign.Cinema.textIvory
-            : CatDesign.textIvory
-
-        return HStack {
-            Text(L10n.tr("媒体库"))
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(titleColor)
-                .shadow(
-                    color: (hasContinueWatchingSection && scrollProgress < 0.5) ? .black.opacity(0.45) : .clear,
-                    radius: 8,
-                    y: 2
-                )
-
-            Spacer()
-
-            Button {
-#if DEBUG
-                VanmoLogger.library.info("[Debug][Home] searchTap")
-#endif
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                inlinePreviewController.stop(reason: "openSearch")
-                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)) {
-                    appState.focusSearch()
-                }
-            } label: {
-                Image("CatSearchIcon")
-                    .renderingMode(.template)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
-                    .foregroundStyle(titleColor)
-                    .frame(width: 40, height: 40)
-                    .catLiquidGlass(
-                        in: Circle(),
-                        tint: Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.24),
-                        fallbackFill: CatDesign.surfaceGlassElevated,
-                        stroke: hasContinueWatchingSection && scrollProgress < 0.5
-                            ? Color.white.opacity(0.32)
-                            : CatDesign.strokeGlass,
-                        strokeWidth: 1
-                    )
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(L10n.tr("搜索"))
-        }
-        .padding(.horizontal, CatDesign.horizontalMargin)
-        .padding(.top, headerTopPadding)
-        .padding(.bottom, 12)
-        .background(alignment: .top) {
-            LinearGradient(
-                stops: [
-                    .init(color: CatDesign.bgObsidian.opacity(0.96), location: 0.0),
-                    .init(color: CatDesign.bgObsidian.opacity(0.88), location: 0.72),
-                    .init(color: CatDesign.bgObsidian.opacity(0), location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: headerTopPadding + 70)
-            .opacity(scrollProgress)
-            .allowsHitTesting(false)
-        }
     }
 
     // MARK: - Inline Preview Coordination & Routing
@@ -578,7 +572,7 @@ struct LibraryView: View {
             )
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                HStack(spacing: 12) {
                     ForEach(viewModel.folderBookmarks) { bookmark in
                         Button {
                             openFolderBookmark(bookmark)
@@ -750,7 +744,8 @@ struct LibraryView: View {
             folderPreviewSkeletonRow
         } else if !previewItems.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 12) {
+                // 每行预览最多 12 张已下采样小海报，使用 HStack 消除嵌套 LazyHStack measureEstimates 引发的切 Tab 掉帧。
+                HStack(spacing: 12) {
                     ForEach(previewItems, id: \.id) { item in
                         Button {
                             selectedMediaItemID = item.id
@@ -829,8 +824,11 @@ struct LibraryView: View {
     }
 
     private func fetchMediaItem(id: UUID) -> MediaItem? {
-        let descriptor = FetchDescriptor<MediaItem>()
-        return (try? modelContext.fetch(descriptor))?.first(where: { $0.id == id })
+        var descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { $0.id == id }
+        )
+        descriptor.fetchLimit = 1
+        return try? modelContext.fetch(descriptor).first
     }
 
     @ViewBuilder
@@ -907,6 +905,88 @@ struct LibraryView: View {
     }
 }
 
+// MARK: - Scroll State & Isolated Floating Header
+
+@MainActor
+final class LibraryHeroScrollState: ObservableObject {
+    @Published var offset: CGFloat = 0
+    /// 非 `@Published`，用于在 Hero 滚出视口停止广播 `offset` 后仍能准确检测滚动位移增量。
+    var lastObservedOffset: CGFloat = 0
+}
+
+@MainActor
+final class LibraryHeaderScrollState: ObservableObject {
+    @Published var progress: CGFloat = 0
+}
+
+private struct LibraryFloatingTopHeader: View {
+    @ObservedObject var scrollState: LibraryHeaderScrollState
+    let hasContinueWatchingSection: Bool
+    let topSafeAreaInset: CGFloat
+    let onSearchTap: () -> Void
+
+    var body: some View {
+        let headerTopPadding = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
+        let scrollProgress: CGFloat = hasContinueWatchingSection ? scrollState.progress : 1
+        let useCinemaContrast = hasContinueWatchingSection && scrollProgress < 0.5
+        let titleColor: Color = useCinemaContrast
+            ? CatDesign.Cinema.textIvory
+            : CatDesign.textIvory
+
+        HStack {
+            Text(L10n.tr("媒体库"))
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(titleColor)
+                .shadow(
+                    color: useCinemaContrast ? .black.opacity(0.45) : .clear,
+                    radius: 8,
+                    y: 2
+                )
+
+            Spacer()
+
+            Button(action: onSearchTap) {
+                Image("CatSearchIcon")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
+                    .foregroundStyle(titleColor)
+                    .frame(width: 40, height: 40)
+                    .catLiquidGlass(
+                        in: Circle(),
+                        tint: Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.24),
+                        fallbackFill: CatDesign.surfaceGlassElevated,
+                        stroke: useCinemaContrast
+                            ? Color.white.opacity(0.32)
+                            : CatDesign.strokeGlass,
+                        strokeWidth: 1
+                    )
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.tr("搜索"))
+        }
+        .padding(.horizontal, CatDesign.horizontalMargin)
+        .padding(.top, headerTopPadding)
+        .padding(.bottom, 12)
+        .background(alignment: .top) {
+            LinearGradient(
+                stops: [
+                    .init(color: CatDesign.bgObsidian.opacity(0.96), location: 0.0),
+                    .init(color: CatDesign.bgObsidian.opacity(0.88), location: 0.72),
+                    .init(color: CatDesign.bgObsidian.opacity(0), location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: headerTopPadding + 70)
+            .opacity(scrollProgress)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
 // MARK: - Subviews
 
 private struct CatEmptyLibraryCanvas: View {
@@ -965,7 +1045,6 @@ private struct InlineEligibilityKey: Equatable {
     let hasContinueWatching: Bool
     let isLibraryViewVisible: Bool
     let scenePhase: ScenePhase
-    let selectedTab: AppTab
     let isPlayerPresented: Bool
     let isContinueWatchingVisibleInScroll: Bool
     let isPagerDragging: Bool
@@ -1054,6 +1133,7 @@ private struct CatSectionHeader: View {
 
 private struct CatContinueWatchingCard: View {
     let item: MediaItem
+    @Environment(\.displayScale) private var displayScale
 
     private var progress: Double {
         min(max(item.playbackProgress, 0), 1)
@@ -1075,6 +1155,9 @@ private struct CatContinueWatchingCard: View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottom) {
                 KFImage(item.backdropURL ?? item.posterURL)
+                    .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 164, height: 92)))
+                    .scaleFactor(displayScale)
+                    .backgroundDecode()
                     .placeholder {
                         ZStack {
                             CatDesign.mediaPlaceholder
@@ -1136,6 +1219,12 @@ struct CatMediaPosterCard: View {
     let item: MediaItem
     let subtitle: String?
     var width: CGFloat? = 106
+    @Environment(\.displayScale) private var displayScale
+
+    private var downsampleSize: CGSize {
+        let targetWidth = width ?? 200
+        return CGSize(width: targetWidth, height: (targetWidth * 150.0 / 106.0).rounded())
+    }
 
     private var progress: Double? {
         item.playbackProgress > 0 ? item.playbackProgress : nil
@@ -1156,6 +1245,9 @@ struct CatMediaPosterCard: View {
             Color.clear
                 .overlay {
                     KFImage(item.posterURL)
+                        .setProcessor(DownsamplingImageProcessor(size: downsampleSize))
+                        .scaleFactor(displayScale)
+                        .backgroundDecode()
                         .placeholder {
                             ZStack {
                                 CatDesign.mediaPlaceholder
@@ -1218,6 +1310,7 @@ struct CatMediaPosterCard: View {
                     .lineLimit(1)
             }
         }
+        .frame(height: subtitle == nil ? 17 : 33, alignment: .top)
     }
 }
 
@@ -1226,6 +1319,7 @@ private struct CatHomeFavoritesCard: View {
     let totalCount: Int
     let movieCount: Int
     let tvShowCount: Int
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1294,6 +1388,9 @@ private struct CatHomeFavoritesCard: View {
 
     private func miniPoster(_ url: URL?) -> some View {
         KFImage(url)
+            .setProcessor(DownsamplingImageProcessor(size: CGSize(width: 50, height: 70)))
+            .scaleFactor(displayScale)
+            .backgroundDecode()
             .placeholder {
                 ZStack {
                     CatDesign.mediaPlaceholder
@@ -1346,7 +1443,7 @@ private struct CatFolderBookmarkCard: View {
             }
         }
         .padding(14)
-        .frame(width: 184, alignment: .leading)
+        .frame(width: 184, height: 92, alignment: .leading)
         .catGlassCard(cornerRadius: CatDesign.radiusSquircleMd)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(bookmark.title)，\(bookmark.connectionName)")

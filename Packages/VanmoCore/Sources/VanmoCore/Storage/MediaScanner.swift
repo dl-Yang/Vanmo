@@ -529,12 +529,25 @@ public actor MediaScanner {
         connectionId: UUID?,
         in context: ModelContext
     ) throws -> [String: MediaItem] {
-        let descriptor = FetchDescriptor<MediaItem>()
+        let descriptor: FetchDescriptor<MediaItem>
+        if let connectionId {
+            descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> {
+                    $0.sourceConnectionId == connectionId && $0.serverId != nil
+                }
+            )
+        } else {
+            descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> {
+                    $0.serverId != nil
+                }
+            )
+        }
         let items = try context.fetch(descriptor)
         var map: [String: MediaItem] = [:]
+        map.reserveCapacity(items.count)
         for item in items {
             if let sid = item.serverId {
-                guard connectionId == nil || item.sourceConnectionId == connectionId else { continue }
                 let key = serverItemKey(serverId: sid, connectionId: item.sourceConnectionId)
                 map[key] = item
             }
