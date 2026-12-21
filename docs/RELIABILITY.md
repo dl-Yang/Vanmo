@@ -137,6 +137,9 @@ VANMO_PREFETCH_PIPELINE_DEPTH=4 # or 8 / 16
 
 # Repeatable lifecycle run: steps start 4 s apart after the first `playing` state.
 VANMO_DEBUG_PLAYER_SCRIPT=seek:0.6,seek:0.2,pause,resume,wait:3,close
+
+# Paused subtitle-track switches: `subtitle:<track-id|off>` selects a track; `log` records the track count and whether a cue is active.
+VANMO_DEBUG_PLAYER_SCRIPT=pause,seek:0.5,wait:1,subtitle:0,log,subtitle:1,log
 ```
 
 Pass `-playback.resumePlayback '<false/>'` as a launch argument so cold starts begin at 0. The string `NO` does not disable resume on macOS. iOS `VANMO_DEBUG_PLAY_FILE` accepts a Documents-relative path, and the iOS Files and macOS acceptance hooks accept `VANMO_DEBUG_OPEN_PATH` and `VANMO_DEBUG_PLAY_NAME`. KSPlayer and AVFoundation `firstFrame` use different signals and are not directly comparable. On an iOS device, pass these variables with `xcrun devicectl device process launch --device <id> --terminate-existing -e '<json>' com.vanmo.app`. On 2026-10-21, `idevicesyslog` captured no Vanmo lines from an app launched this way. Add `--console` and put `"OS_ACTIVITY_DT_MODE":"1"` in the JSON, then redirect the command's output to a file. With `--console`, the command blocks until the app exits. The 2026-10-12 matrix is recorded in [`exec-plans/completed/2026-09-21-playback-performance.md`](exec-plans/completed/2026-09-21-playback-performance.md).

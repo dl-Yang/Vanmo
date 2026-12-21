@@ -20,6 +20,10 @@ While the user is scrubbing, the progress bar and the bottom current-time label 
 
 KSPlayer on iOS does not pin its display link to the source frame rate, so idle playback keeps the source frame rate without growing audio-video drift.
 
+## Subtitles
+
+On the VPlayer playback path (non-HLS local and remote files, including SMB, FTP, and SFTP), switching between embedded subtitle tracks while playback is paused or running shows the cue active at the current time immediately, without waiting for the next cue or opening another source connection. The same immediate current-cue behavior applies when switching between embedded and loaded external subtitle tracks. Switching between tracks that currently show identical text still restores the cue.
+
 ## Video Quality
 
 Quality selection lives inside the `画质` (`Quality`) tab of the `Tracks` popover (`PlayerTracksPopover`), offering `360p`, `480p`, `720p`, `1080p`, and `Original`. On Emby and Jellyfin, a lower choice asks PlaybackInfo for a transcoded HLS playlist at that height and bitrate, plays it with AVPlayer, and resumes from the current position. Plex requests a transcoded HLS playlist. Original keeps the direct file URL. If the transcode URL fails to open, playback uses the direct file. While a quality change reopens the source, the last picture stays frozen on screen until the new source shows its first frame, or for at most 3 seconds after it opens. After the switch, the player restores the saved subtitle choice when it names a track on the new source, or the preferred-language match when none is saved. An HLS item already playing on AVPlayer selects the matching rendition with `preferredMaximumResolution` and `preferredPeakBitRate`. Local files and SMB, FTP, and SFTP keep playing the original bitstream; on those sources, and when a transcode falls back to the direct file, `原画` stays active while the saved choice is kept for the next media-server item. A source shorter than the selected height plays Original without changing the saved choice. There is no AI enhancement control.
@@ -53,5 +57,6 @@ iOS Player chrome follows Vanmo iOS file `miM6YTQAnerz6SgkkYZMjo`, page `Black C
 ## Acceptance
 
 - iOS Simulator: scrub preview on the slider and gesture overlay, live quality switch without a black screen, skip-intro visibility after a chapter title or manual mark
+- Paused embedded subtitle track switches on the VPlayer path restore the current cue, including when both tracks show the same text and when switching from text to a PGS bitmap track; SMB, FTP, SFTP, and embedded-to-external switches have not been separately walked
 - Physical device: AirPlay route picker and either video AirPlay on a compatible stream or the unsupported-format notice
 - A compile or package test is not AirPlay evidence

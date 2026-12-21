@@ -640,6 +640,15 @@ struct PlayerView: View {
                 viewModel.seek(to: viewModel.duration * min(max(progress, 0), 1))
             } else if step.hasPrefix("wait:"), let seconds = Double(step.dropFirst(5)) {
                 try? await Task.sleep(for: .seconds(seconds))
+            } else if step.hasPrefix("subtitle:") {
+                let value = step.dropFirst("subtitle:".count)
+                if value == "off" {
+                    viewModel.selectSubtitleTrack(nil)
+                } else if let index = Int(value) {
+                    viewModel.selectSubtitleTrack(index)
+                }
+            } else if step == "log" {
+                VanmoLogger.subtitle.info("[Debug][PlayerScript] subtitleTracks=\(viewModel.subtitleTracks.count, privacy: .public) subtitleActive=\(viewModel.currentSubtitleContent != nil, privacy: .public)")
             }
         }
     }

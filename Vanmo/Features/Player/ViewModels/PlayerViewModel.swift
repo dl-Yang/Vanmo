@@ -452,7 +452,6 @@ final class PlayerViewModel: ObservableObject {
             .store(in: &engineCancellables)
 
         engine.subtitleContentPublisher
-            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] content in
                 guard self?.activeExternalSubtitleID == nil else { return }

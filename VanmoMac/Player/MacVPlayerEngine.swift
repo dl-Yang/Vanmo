@@ -475,10 +475,17 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             try await targetPlayer.selectSubtitleTrack(trackID)
             guard loadGeneration == targetGeneration, player === targetPlayer else { return }
             targetPlayer.setSubtitleDelay(lastSubtitleDelay)
-            refreshSubtitles(at: targetPlayer.currentTime)
+            // The SDK rebuilds the active cue from its read-ahead subtitle
+            // history on a track switch. The host clears its displayed cue
+            // before switching, so always publish the rebuilt cue even when it
+            // equals the previous track's content (e.g. both tracks show the
+            // same dialogue at this instant).
+            refreshSubtitles(at: targetPlayer.currentTime, forcePublish: true)
         } catch {
-            if loadGeneration == targetGeneration, player === targetPlayer {
+            let isCancelled = (error as? VPlayerError) == .cancelled || error is CancellationError
+            if loadGeneration == targetGeneration, player === targetPlayer, !isCancelled {
                 cancelSubtitleAnimationPolling()
+                refreshSubtitles(at: targetPlayer.currentTime, forcePublish: true)
             }
             VanmoLogger.subtitle.error("[MacVPlayerEngine] selectSubtitleTrack failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -498,10 +505,11 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             lastSubtitleDelay = delay
             targetPlayer.setSubtitleDelay(delay)
             MacSubtitleFontRegistry.shared.register(targetPlayer.subtitleFonts)
-            refreshSubtitles(at: targetPlayer.currentTime)
+            refreshSubtitles(at: targetPlayer.currentTime, forcePublish: true)
             VanmoLogger.subtitle.info("[MacVPlayerEngine] external subtitle loaded: \(url.lastPathComponent, privacy: .public)")
         } catch {
-            if loadGeneration == targetGeneration, player === targetPlayer {
+            let isCancelled = (error as? VPlayerError) == .cancelled || error is CancellationError
+            if loadGeneration == targetGeneration, player === targetPlayer, !isCancelled {
                 subtitleContentSubject.send(nil)
             }
             let message = MacVPlayerSubtitleErrorMessage.localizedDescription(for: error)
@@ -1252,7 +1260,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    private func refreshSubtitles(at seconds: Double) {
+    private func refreshSubtitles(at seconds: Double, forcePublish: Bool = false) {
         guard player.selectedSubtitleTrack != nil else {
             cancelSubtitleAnimationPolling()
             if subtitleContentSubject.value != nil {
@@ -1262,7 +1270,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         }
         let events = player.subtitles(at: seconds)
         let mapped = MacVPlayerSubtitleMapper.map(events)
-        if mapped != subtitleContentSubject.value {
+        if forcePublish || mapped != subtitleContentSubject.value {
             subtitleContentSubject.send(mapped)
         }
         updateSubtitleAnimationPolling(events: events, seconds: seconds)
