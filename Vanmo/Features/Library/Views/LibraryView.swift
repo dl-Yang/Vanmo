@@ -972,10 +972,6 @@ struct LibraryView: View {
 
     private var emptyHeader: some View {
         HStack {
-            Text(L10n.tr("媒体库"))
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(CatDesign.textIvory)
-
             Spacer()
 
             HStack(spacing: 7) {
@@ -1027,24 +1023,15 @@ private struct LibraryFloatingTopHeader: View {
     let topSafeAreaInset: CGFloat
     let onSearchTap: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         let headerTopPadding = topSafeAreaInset > 0 ? topSafeAreaInset + 6 : 56
         let scrollProgress: CGFloat = hasContinueWatchingSection ? scrollState.progress : 1
         let useCinemaContrast = hasContinueWatchingSection && scrollProgress < 0.5
-        let titleColor: Color = useCinemaContrast
-            ? CatDesign.Cinema.textIvory
-            : CatDesign.textIvory
+        let titleColor = CatDesign.textIvory
 
         HStack {
-            Text(L10n.tr("媒体库"))
-                .font(.system(size: 26, weight: .bold))
-                .foregroundStyle(titleColor)
-                .shadow(
-                    color: useCinemaContrast ? .black.opacity(0.45) : .clear,
-                    radius: 8,
-                    y: 2
-                )
-
             Spacer()
 
             Button(action: onSearchTap) {
@@ -1057,9 +1044,13 @@ private struct LibraryFloatingTopHeader: View {
                     .frame(width: 40, height: 40)
                     .catLiquidGlass(
                         in: Circle(),
-                        tint: Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.24),
+                        tint: colorScheme == .dark
+                            ? (useCinemaContrast
+                                ? Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.24)
+                                : CatDesign.surfaceGlass)
+                            : Color.white.opacity(0.62),
                         fallbackFill: CatDesign.surfaceGlassElevated,
-                        stroke: useCinemaContrast
+                        stroke: useCinemaContrast && colorScheme == .dark
                             ? Color.white.opacity(0.32)
                             : CatDesign.strokeGlass,
                         strokeWidth: 1

@@ -249,25 +249,25 @@ struct ContinueWatchingHeroPager: View {
             VStack(spacing: 6) {
                 Image(systemName: isReady ? "arrow.right.circle.fill" : "clock.arrow.circlepath")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(isReady ? CatDesign.glowAmber : CatDesign.Cinema.textIvory)
+                    .foregroundStyle(isReady ? CatDesign.accentAmber : CatDesign.textIvory)
 
                 Text(isReady ? L10n.tr("松手进入") : L10n.tr("全部历史记录"))
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isReady ? CatDesign.glowAmber : CatDesign.Cinema.textIvory)
+                    .foregroundStyle(isReady ? CatDesign.accentAmber : CatDesign.textIvory)
 
                 if totalHistoryCount > 0 {
                     Text("\(totalHistoryCount)")
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(CatDesign.Cinema.textMuted)
+                        .foregroundStyle(CatDesign.textMuted)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 18)
             .catLiquidGlass(
                 in: RoundedRectangle(cornerRadius: 20, style: .continuous),
-                tint: isReady ? CatDesign.glowAmber.opacity(0.18) : CatDesign.Cinema.surfaceGlass,
-                fallbackFill: CatDesign.Cinema.surfaceGlassElevated,
-                stroke: isReady ? CatDesign.glowAmber.opacity(0.65) : CatDesign.Cinema.strokeGlass,
+                tint: isReady ? CatDesign.accentAmber.opacity(0.18) : CatDesign.surfaceGlass,
+                fallbackFill: CatDesign.surfaceGlassElevated,
+                stroke: isReady ? CatDesign.accentAmber.opacity(0.65) : CatDesign.strokeGlass,
                 strokeWidth: 1
             )
             .padding(.trailing, 14)
@@ -285,8 +285,8 @@ struct ContinueWatchingHeroPager: View {
                 Capsule()
                     .fill(
                         isSelected
-                            ? CatDesign.glowAmber
-                            : (colorScheme == .dark ? Color.white.opacity(0.35) : Color.white.opacity(0.55))
+                            ? CatDesign.accentAmber
+                            : (colorScheme == .dark ? Color.white.opacity(0.35) : CatDesign.textDim.opacity(0.55))
                     )
                     .frame(width: isSelected ? 18 : 6, height: 6)
                     .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.8), value: currentIndex)
@@ -294,7 +294,10 @@ struct ContinueWatchingHeroPager: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color.black.opacity(0.24), in: Capsule())
+        .background(
+            colorScheme == .dark ? Color.black.opacity(0.24) : CatDesign.surfacePill,
+            in: Capsule()
+        )
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L10n.tr("第 %d 页，共 %d 页", currentIndex + 1, items.count))
@@ -447,16 +450,16 @@ private struct ContinueWatchingHeroPage: View {
                     title: headlineTitle,
                     logoURL: effectiveLogoURL,
                     titleFont: .system(size: 26, weight: .bold),
-                    titleColor: CatDesign.Cinema.textIvory,
+                    titleColor: CatDesign.textIvory,
                     maxLogoHeight: 58,
                     contentAlignment: .leading
                 )
-                .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                .shadow(color: colorScheme == .dark ? .black.opacity(0.45) : .clear, radius: 8, y: 2)
 
                 if !metadataLine.isEmpty {
                     Text(metadataLine)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(CatDesign.Cinema.textMuted)
+                        .foregroundStyle(CatDesign.textMuted)
                         .lineLimit(1)
                 }
             }
@@ -504,13 +507,19 @@ private struct ContinueWatchingHeroPage: View {
         } label: {
             Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(isMuted ? CatDesign.glowAmber : CatDesign.Cinema.textIvory)
+                .foregroundStyle(isMuted ? CatDesign.accentAmber : CatDesign.textIvory)
                 .frame(width: 34, height: 34)
                 .catLiquidGlass(
                     in: Circle(),
-                    tint: isMuted ? CatDesign.glowAmber.opacity(0.16) : Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.32),
-                    fallbackFill: CatDesign.Cinema.surfaceGlass,
-                    stroke: isMuted ? CatDesign.glowAmber.opacity(0.60) : CatDesign.Cinema.strokeGlass,
+                    tint: isMuted
+                        ? CatDesign.accentAmber.opacity(0.16)
+                        : (colorScheme == .dark
+                            ? Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.32)
+                            : Color.white.opacity(0.62)),
+                    fallbackFill: colorScheme == .dark
+                        ? CatDesign.Cinema.surfaceGlass
+                        : Color.white.opacity(0.24),
+                    stroke: isMuted ? CatDesign.strokeAmber : CatDesign.strokeGlass,
                     strokeWidth: 1
                 )
                 .contentShape(Circle())
@@ -526,13 +535,17 @@ private struct ContinueWatchingHeroPage: View {
         } label: {
             Image(systemName: "arrow.up.left.and.arrow.down.right")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(CatDesign.Cinema.textIvory)
+                .foregroundStyle(CatDesign.textIvory)
                 .frame(width: 34, height: 34)
                 .catLiquidGlass(
                     in: Circle(),
-                    tint: Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.32),
-                    fallbackFill: CatDesign.Cinema.surfaceGlass,
-                    stroke: CatDesign.Cinema.strokeGlass,
+                    tint: colorScheme == .dark
+                        ? Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.32)
+                        : Color.white.opacity(0.62),
+                    fallbackFill: colorScheme == .dark
+                        ? CatDesign.Cinema.surfaceGlass
+                        : Color.white.opacity(0.24),
+                    stroke: CatDesign.strokeGlass,
                     strokeWidth: 1
                 )
                 .contentShape(Circle())
@@ -554,7 +567,7 @@ private struct ContinueWatchingHeroPage: View {
                 blurredPosterBackdrop
                     .frame(width: width, height: height)
                     .scaleEffect(1.14)
-                    .overlay(Color.black.opacity(0.46))
+                    .overlay(Color.black.opacity(colorScheme == .dark ? 0.46 : 0.22))
                     .clipped()
                     .transition(.opacity)
             }
@@ -604,8 +617,10 @@ private struct ContinueWatchingHeroPage: View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 28 / 255, green: 30 / 255, blue: 38 / 255),
-                    Color(red: 14 / 255, green: 15 / 255, blue: 20 / 255)
+                    colorScheme == .dark
+                        ? Color(red: 28 / 255, green: 30 / 255, blue: 38 / 255)
+                        : Color(red: 0xEF / 255, green: 0xE9 / 255, blue: 0xDD / 255),
+                    CatDesign.bgObsidian
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -617,7 +632,7 @@ private struct ContinueWatchingHeroPage: View {
             VStack(spacing: 12) {
                 Image(systemName: item.mediaType.icon)
                     .font(.system(size: 52, weight: .light))
-                    .foregroundStyle(CatDesign.Cinema.textIvory.opacity(0.32))
+                    .foregroundStyle(CatDesign.textIvory.opacity(0.32))
             }
             .offset(y: -46)
         }
@@ -653,7 +668,7 @@ private struct ContinueWatchingHeroPage: View {
     private var scrimOverlays: some View {
         VStack(spacing: 0) {
             LinearGradient(
-                colors: [Color.black.opacity(0.58), Color.clear],
+                colors: [CatDesign.bgObsidian.opacity(0.58), Color.clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -670,8 +685,8 @@ private struct ContinueWatchingHeroPage: View {
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0),
-                    .init(color: Color.black.opacity(0.62), location: 0.40),
-                    .init(color: Color.black.opacity(0.84), location: 0.78),
+                    .init(color: CatDesign.bgObsidian.opacity(0.62), location: 0.40),
+                    .init(color: CatDesign.bgObsidian.opacity(0.84), location: 0.78),
                     .init(color: CatDesign.bgObsidian, location: 1.0)
                 ],
                 startPoint: .top,
@@ -684,18 +699,23 @@ private struct ContinueWatchingHeroPage: View {
     private var eyebrowPill: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(CatDesign.glowAmber)
+                .fill(CatDesign.accentAmber)
                 .frame(width: 6, height: 6)
 
             Text(eyebrowText)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(CatDesign.Cinema.textIvory)
+                .foregroundStyle(CatDesign.textIvory)
                 .lineLimit(1)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.62), in: Capsule())
-        .overlay(Capsule().strokeBorder(CatDesign.glowAmber.opacity(0.42), lineWidth: 0.75))
+        .background(
+            colorScheme == .dark
+                ? Color(red: 18 / 255, green: 19 / 255, blue: 22 / 255).opacity(0.62)
+                : CatDesign.surfaceGlass,
+            in: Capsule()
+        )
+        .overlay(Capsule().strokeBorder(CatDesign.strokeAmber, lineWidth: 0.75))
     }
 }
 
@@ -710,12 +730,12 @@ private struct InlineProgressTrack: View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(Color.white.opacity(0.24))
+                    .fill(CatDesign.progressTrack)
                     .frame(height: 3.5)
 
                 if clampedProgress > 0 {
                     Capsule()
-                        .fill(CatDesign.glowAmber)
+                        .fill(CatDesign.accentAmber)
                         .frame(width: max(4, geo.size.width * clampedProgress), height: 3.5)
                 }
             }
