@@ -1089,8 +1089,8 @@ struct MacSettingsWindowView: View {
     // MARK: - 5. Cache (Figma 186:1177)
 
     private var cachePane: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 16) {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     sectionLabel(L10n.tr("缓存管理"))
 
@@ -1128,7 +1128,7 @@ struct MacSettingsWindowView: View {
                                     .font(.system(size: 12.5, weight: .semibold))
                                     .foregroundStyle(theme.primaryText)
 
-                                Text(L10n.tr("仅 Emby、Jellyfin、Plex 媒体条目支持元数据刷新。关闭自动下载后，仍可在详情页手动更新。"))
+                                Text(L10n.tr("支持 Emby、Jellyfin、Plex 以及已同步入库的文件类媒体条目（使用 Wikidata 与 Fanart.tv）。关闭自动下载后，仍可在详情页手动更新。"))
                                     .font(.system(size: 11))
                                     .foregroundStyle(theme.secondaryText)
                                     .lineSpacing(2)
@@ -1166,25 +1166,86 @@ struct MacSettingsWindowView: View {
                     .padding(.vertical, 13)
                     .macCatGlassCard(theme: theme, cornerRadius: 16)
                 }
-            }
 
-            Spacer(minLength: 10)
+                VStack(alignment: .leading, spacing: 6) {
+                    sectionLabel("FANART.TV PERSONAL KEY", uppercase: false)
 
-            HStack {
-                Spacer()
-                Image("MacPrefBattingYarnBall")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 116, height: 62)
-                Spacer()
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            SecureField(
+                                L10n.tr("可选，留空则使用默认 Project Key"),
+                                text: $viewModel.fanartPersonalAPIKey
+                            )
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(theme.primaryText)
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(theme.surfacePill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(theme.strokeGlass, lineWidth: 0.8)
+                            )
+
+                            prefGlassPillButton(L10n.tr("保存")) {
+                                viewModel.saveFanartPersonalAPIKey()
+                            }
+
+                            if !viewModel.fanartPersonalAPIKey.isEmpty || viewModel.hasSavedFanartPersonalAPIKey {
+                                Button(L10n.tr("清除")) {
+                                    viewModel.clearFanartPersonalAPIKey()
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(theme.dangerRed)
+                            }
+                        }
+
+                        if let message = viewModel.fanartStatusMessage, !message.isEmpty {
+                            Text(message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.accentAmber)
+                        }
+
+                        HStack(spacing: 8) {
+                            Link(destination: FanartCredentialStore.personalKeyHelpURL) {
+                                HStack(spacing: 4) {
+                                    Text(L10n.tr("获取 Fanart.tv Personal Key"))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .foregroundStyle(theme.accentAmber)
+                            }
+
+                            Spacer()
+
+                            Text(L10n.tr("保存在本机 Keychain 中，不同步至 iCloud"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(theme.tertiaryText)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .macCatGlassCard(theme: theme, cornerRadius: 16)
+                }
+
+                HStack {
+                    Spacer()
+                    Image("MacPrefBattingYarnBall")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 116, height: 62)
+                    Spacer()
+                }
+                .padding(.top, 4)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .padding(.bottom, 6)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+            .padding(.horizontal, 28)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
         }
-        .padding(.horizontal, 28)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
     }
 
     // MARK: - Shared Controls

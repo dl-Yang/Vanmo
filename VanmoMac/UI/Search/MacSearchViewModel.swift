@@ -184,7 +184,8 @@ final class MacSearchViewModel: ObservableObject {
             let allItems = try context.fetch(descriptor)
             let lowered = query.lowercased()
             let matchedItems = allItems.filter { item in
-                item.title.lowercased().contains(lowered) ||
+                guard item.isInLibrary, !DirectLinkLibrary.isDirectLink(item) else { return false }
+                return item.title.lowercased().contains(lowered) ||
                 (item.originalTitle?.lowercased().contains(lowered) ?? false) ||
                 (item.director?.lowercased().contains(lowered) ?? false) ||
                 item.cast.contains { $0.lowercased().contains(lowered) } ||

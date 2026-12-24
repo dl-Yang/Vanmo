@@ -249,6 +249,7 @@ public actor MediaScanner {
                         await setSourceConnection(existingItem, activeConnectionId)
                         await state.incrementPendingBatch()
                     }
+                    let promotedToLibrary = await promoteToLibraryIfNeeded(existingItem)
 
                     let forceFullScan = await state.forceFullScan
                     let changed = MediaItemFactory.remoteFileChanged(
@@ -257,7 +258,7 @@ public actor MediaScanner {
                         forceFullScan: forceFullScan
                     )
 
-                    if !changed {
+                    if !changed && !promotedToLibrary {
                         await state.incrementUnchanged()
                         continue
                     }
@@ -406,6 +407,13 @@ public actor MediaScanner {
     }
 
     @MainActor
+    private func promoteToLibraryIfNeeded(_ item: MediaItem) -> Bool {
+        guard !item.isInLibrary else { return false }
+        item.isInLibrary = true
+        return true
+    }
+
+    @MainActor
     private func applyRemoteFile(
         _ file: RemoteFile,
         streamURL: URL,
@@ -415,6 +423,7 @@ public actor MediaScanner {
         identification: MediaIdentificationResult?,
         to item: MediaItem
     ) {
+        item.isInLibrary = true
         MediaItemFactory.applyRemoteFileMetadata(
             file,
             streamURL: streamURL,
@@ -440,7 +449,7 @@ public actor MediaScanner {
         let items = try context.fetch(descriptor)
         var removed = 0
 
-        for item in items {
+        for item in items where item.isInLibrary {
             guard let serverId = item.serverId else { continue }
             let key = serverItemKey(serverId: serverId, connectionId: connectionId)
             if !seenKeys.contains(key) {
@@ -458,6 +467,7 @@ public actor MediaScanner {
         connectionId: UUID?,
         to item: MediaItem
     ) {
+        item.isInLibrary = true
         item.title = serverItem.title
         item.originalTitle = serverItem.originalTitle
         item.year = serverItem.year

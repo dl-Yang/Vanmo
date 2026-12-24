@@ -147,6 +147,7 @@ final class MacHistoryListViewModel: ObservableObject {
 
     private let pageSize = 24
     private var dbOffset = 0
+    private var loadGeneration = 0
     private var modelContext: ModelContext?
     private var loadedItemIDs: Set<PersistentIdentifier> = []
 
@@ -156,11 +157,19 @@ final class MacHistoryListViewModel: ObservableObject {
 
     func reload() async {
         guard modelContext != nil else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoading = true
-        defer { isLoading = false }
+        isLoadingMore = false
+        defer {
+            if generation == loadGeneration {
+                isLoading = false
+            }
+        }
 
         do {
             let result = try await fetchNextBatch(startDBOffset: 0)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             let newItems = result.ids.compactMap { id -> MediaItem? in
                 guard let item = modelContext?.model(for: id) as? MediaItem, !item.isDeleted else { return nil }
                 return item
@@ -169,6 +178,7 @@ final class MacHistoryListViewModel: ObservableObject {
         } catch is CancellationError {
             return
         } catch {
+            guard generation == loadGeneration else { return }
             items = []
         }
     }
@@ -193,12 +203,18 @@ final class MacHistoryListViewModel: ObservableObject {
     }
 
     func loadNextPage() async {
-        guard modelContext != nil, hasMore, !isLoadingMore else { return }
+        guard modelContext != nil, hasMore, !isLoadingMore, !isLoading else { return }
+        let generation = loadGeneration
         isLoadingMore = true
-        defer { isLoadingMore = false }
+        defer {
+            if generation == loadGeneration {
+                isLoadingMore = false
+            }
+        }
 
         do {
             let result = try await fetchNextBatch(startDBOffset: dbOffset)
+            guard generation == loadGeneration, !Task.isCancelled else { return }
             let newItems = result.ids.compactMap { id -> MediaItem? in
                 guard let item = modelContext?.model(for: id) as? MediaItem, !item.isDeleted else { return nil }
                 return item
@@ -206,7 +222,10 @@ final class MacHistoryListViewModel: ObservableObject {
             appendItems(newItems)
             dbOffset += result.dbScanned
             hasMore = !result.reachedEnd
+        } catch is CancellationError {
+            return
         } catch {
+            guard generation == loadGeneration else { return }
             hasMore = false
         }
     }
@@ -219,17 +238,22 @@ final class MacHistoryListViewModel: ObservableObject {
         let container = context.container
         let target = pageSize
         let batchSize = pageSize * 2
+        let cachedRecordKeys = await MetadataCache.shared.existingRecordKeys()
 
         return try await Task.detached(priority: .userInitiated) {
             let bgCtx = ModelContext(container)
+            let visibleConnectionIds = ConnectionVisibility.visibleConnectionIDs(in: bgCtx)
+            let allConnections = (try? bgCtx.fetch(FetchDescriptor<SavedConnection>())) ?? []
+            let mediaServerConnectionIds = Set(allConnections.filter(\.type.isMediaServer).map(\.id))
             var collectedIds: [PersistentIdentifier] = []
             var dbScanned = 0
             var reachedEnd = false
 
             while collectedIds.count < target {
+                try Task.checkCancellation()
                 var descriptor = FetchDescriptor<MediaItem>(
                     predicate: #Predicate<MediaItem> { item in
-                        item.lastPlayedAt != nil
+                        item.lastPlayedAt != nil && item.isInLibrary && item.sourceConnectionId != nil
                     },
                     sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
                 )
@@ -243,7 +267,20 @@ final class MacHistoryListViewModel: ObservableObject {
                 }
 
                 dbScanned += batch.count
-                collectedIds.append(contentsOf: batch.map(\.persistentModelID))
+                let visible = batch.filter { item in
+                    guard let sourceConnectionId = item.sourceConnectionId,
+                          visibleConnectionIds.contains(sourceConnectionId) else {
+                        return false
+                    }
+                    if item.mediaType == .tvShow, item.fileURL.scheme == "vanmo" {
+                        return false
+                    }
+                    if mediaServerConnectionIds.contains(sourceConnectionId) {
+                        return true
+                    }
+                    return LibraryMetadataEnricher.hasResolvedMetadata(for: item, cachedRecordKeys: cachedRecordKeys)
+                }
+                collectedIds.append(contentsOf: visible.map(\.persistentModelID))
 
                 if batch.count < batchSize {
                     reachedEnd = true

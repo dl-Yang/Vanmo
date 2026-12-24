@@ -1137,7 +1137,7 @@ final class MacLibraryViewModel: ObservableObject {
         var totalCountsByFolder: [String: Int] = [:]
 
         for connection in scannedConnections {
-            let items = allItems.filter { $0.sourceConnectionId == connection.id }
+            let items = allItems.filter { $0.sourceConnectionId == connection.id && $0.isInLibrary }
             guard !items.isEmpty else {
                 LibraryScanDebugLog.scan(
                     "home hide conn=\(LibraryScanDebugLog.shortID(connection.id)) type=\(connection.type.rawValue) reason=noItems"
@@ -1227,13 +1227,18 @@ final class MacLibraryViewModel: ObservableObject {
         let container = context.container
         let limit = highlightSectionLimit
         let hiddenConnectionIds = Set(serverConnectionErrors.keys)
+        let cachedRecordKeys = await MetadataCache.shared.existingRecordKeys()
 
         return try await Task.detached(priority: .userInitiated) {
             let bgCtx = ModelContext(container)
             let visibleConnectionIds = ConnectionVisibility.visibleConnectionIDs(in: bgCtx)
+            let allConnections = (try? bgCtx.fetch(FetchDescriptor<SavedConnection>())) ?? []
+            let mediaServerConnectionIds = Set(allConnections.filter(\.type.isMediaServer).map(\.id))
             func isVisibleHighlight(_ item: MediaItem) -> Bool {
-                guard let sourceConnectionId = item.sourceConnectionId else {
-                    return true
+                guard item.isInLibrary,
+                      !DirectLinkLibrary.isDirectLink(item),
+                      let sourceConnectionId = item.sourceConnectionId else {
+                    return false
                 }
                 if hiddenConnectionIds.contains(sourceConnectionId) {
                     return false
@@ -1245,7 +1250,19 @@ final class MacLibraryViewModel: ObservableObject {
                 predicate: Self.recentlyPlayedPredicate,
                 sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
             )
-            let playedItems = try bgCtx.fetch(playedDescriptor).filter(isVisibleHighlight)
+            let playedItems = try bgCtx.fetch(playedDescriptor).filter { item in
+                guard isVisibleHighlight(item),
+                      let sourceConnectionId = item.sourceConnectionId else {
+                    return false
+                }
+                if item.mediaType == .tvShow, item.fileURL.scheme == "vanmo" {
+                    return false
+                }
+                if mediaServerConnectionIds.contains(sourceConnectionId) {
+                    return true
+                }
+                return LibraryMetadataEnricher.hasResolvedMetadata(for: item, cachedRecordKeys: cachedRecordKeys)
+            }
 
             return InitialSnapshot(
                 playedIds: Array(playedItems.prefix(limit).map(\.persistentModelID))
@@ -1292,6 +1309,7 @@ final class MacLibraryViewModel: ObservableObject {
         section: MacSidebarSection
     ) throws -> [MediaItem] {
         var items = try context.fetch(FetchDescriptor<MediaItem>())
+            .filter { $0.isInLibrary && !DirectLinkLibrary.isDirectLink($0) }
 
         switch section {
         case .home:

@@ -96,6 +96,7 @@ public enum DirectLinkLibrary {
     public static func upsert(url: URL, in context: ModelContext) throws -> MediaItem {
         if let existing = entries(in: context).first(where: { $0.fileURL.absoluteString == url.absoluteString }) {
             existing.addedAt = Date()
+            existing.isInLibrary = false
             try context.save()
             return existing
         }
@@ -106,6 +107,7 @@ public enum DirectLinkLibrary {
         item.container = ext.isEmpty ? nil : ext
         item.isProgressCloudSynced = false
         item.isFavoriteCloudSynced = false
+        item.isInLibrary = false
         context.insert(item)
         try context.save()
         return item

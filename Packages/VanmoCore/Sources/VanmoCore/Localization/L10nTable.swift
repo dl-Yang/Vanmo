@@ -782,5 +782,14 @@ enum L10nTable {
         "已清除片头标记": "Intro mark cleared",
         "仅支持音频输出或系统屏幕镜像": "Audio output or system screen mirroring only",
         "切换画质": "Switch Quality",
+        "支持 Emby、Jellyfin、Plex 以及已同步入库的文件类媒体条目（使用 Wikidata 与 Fanart.tv）。关闭自动下载后，仍可在详情页通过右上角刷新按钮手动更新。": "Supports Emby, Jellyfin, Plex, and synced file library items (via Wikidata and Fanart.tv). When auto-download is off, you can still refresh manually from the detail page.",
+        "支持 Emby、Jellyfin、Plex 以及已同步入库的文件类媒体条目（使用 Wikidata 与 Fanart.tv）。关闭自动下载后，仍可在详情页手动更新。": "Supports Emby, Jellyfin, Plex, and synced file library items (via Wikidata and Fanart.tv). When auto-download is off, you can still refresh manually from the detail page.",
+        "可选，留空则使用默认 Project Key": "Optional; leave blank to use the default Project Key",
+        "获取 Fanart.tv Personal Key": "Get a Fanart.tv Personal Key",
+        "Personal Key 保存在本机 Keychain 中，不同步至 iCloud；填写后可优先于默认 Project Key 请求最新海报、Logo 与背景图。": "Stored in on-device Keychain and never synced to iCloud. When provided, it takes priority over the default Project Key for posters, logos, and backdrops.",
+        "保存在本机 Keychain 中，不同步至 iCloud": "Stored in on-device Keychain; not synced to iCloud",
+        "Fanart.tv Personal Key 已保存": "Fanart.tv Personal Key saved",
+        "Fanart.tv Personal Key 已清除": "Fanart.tv Personal Key cleared",
+        "找不到对应的连接配置": "Connection configuration not found",
     ]
 }

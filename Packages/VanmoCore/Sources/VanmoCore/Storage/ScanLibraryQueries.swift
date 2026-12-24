@@ -38,6 +38,7 @@ public enum ScanLibraryQueries {
             return FetchDescriptor<MediaItem>(
                 predicate: #Predicate<MediaItem> { item in
                     item.sourceConnectionId == connectionId
+                        && item.isInLibrary
                         && item.identificationConfidence != nil
                         && item.identificationConfidence! < resolvedThreshold
                 },
@@ -46,7 +47,8 @@ public enum ScanLibraryQueries {
         }
         return FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { item in
-                item.identificationConfidence != nil
+                item.isInLibrary
+                    && item.identificationConfidence != nil
                     && item.identificationConfidence! < resolvedThreshold
             },
             sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
@@ -57,7 +59,7 @@ public enum ScanLibraryQueries {
     public static func itemsMissingPosters(connectionId: UUID, in context: ModelContext) -> [MediaItem] {
         let descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { item in
-                item.sourceConnectionId == connectionId
+                item.sourceConnectionId == connectionId && item.isInLibrary
             }
         )
         let items = (try? context.fetch(descriptor)) ?? []
@@ -68,7 +70,7 @@ public enum ScanLibraryQueries {
     public static func hasMediaItems(connectionId: UUID, in context: ModelContext) -> Bool {
         var descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { item in
-                item.sourceConnectionId == connectionId
+                item.sourceConnectionId == connectionId && item.isInLibrary
             }
         )
         descriptor.fetchLimit = 1
@@ -83,7 +85,7 @@ public enum ScanLibraryQueries {
     ) throws -> ScanConnectionStats {
         let descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { item in
-                item.sourceConnectionId == connectionId
+                item.sourceConnectionId == connectionId && item.isInLibrary
             }
         )
         let items = try context.fetch(descriptor)

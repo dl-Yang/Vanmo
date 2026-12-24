@@ -68,6 +68,49 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    var recentlyAddedItems: [MediaItem] {
+        var seenKeys = Set<String>()
+        var result: [MediaItem] = []
+
+        let allOrderedFolders = orderedEmbyConnections.flatMap {
+            homeVisibleFolders(for: $0.id)
+        } + orderedScannedConnections.flatMap {
+            homeVisibleScannedFolders(for: $0.id)
+        }
+
+        for folder in allOrderedFolders {
+            for item in previewItems(for: folder) where !item.isDeleted && item.isInLibrary {
+                let key = "\(item.sourceConnectionId?.uuidString ?? "local")::\(item.serverId ?? item.id.uuidString)"
+                if seenKeys.insert(key).inserted {
+                    result.append(item)
+                }
+            }
+        }
+
+        result.sort { $0.addedAt > $1.addedAt }
+        return Array(result.prefix(12))
+    }
+
+    var recentlyAddedBadgeText: String? {
+        var sources: [String] = []
+        if !orderedEmbyConnections.isEmpty {
+            sources.append(contentsOf: orderedEmbyConnections.prefix(2).map(\.type.displayName))
+        }
+        if !orderedScannedConnections.isEmpty {
+            sources.append(contentsOf: orderedScannedConnections.prefix(1).map(\.name))
+        }
+        var seen = Set<String>()
+        let uniqueSources = sources.filter { seen.insert($0).inserted }
+        let embyCount = folderTotalCounts.values.reduce(0, +)
+        let scannedCount = scannedFolderTotalCounts.values.reduce(0, +)
+        let total = max(embyCount + scannedCount, recentlyAddedItems.count)
+        var parts = uniqueSources
+        if total > 0 {
+            parts.append(L10n.tr("%d 项", total))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     func connectionName(for item: MediaItem) -> String? {
         guard let id = item.sourceConnectionId else { return nil }
         return embyConnectionsById[id]?.name ?? scannedConnectionsById[id]?.name
@@ -955,7 +998,7 @@ final class LibraryViewModel: ObservableObject {
             for connectionId in connectionIDs {
                 let descriptor = FetchDescriptor<MediaItem>(
                     predicate: #Predicate<MediaItem> {
-                        $0.sourceConnectionId == connectionId
+                        $0.sourceConnectionId == connectionId && $0.isInLibrary
                     },
                     sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
                 )
@@ -1194,13 +1237,17 @@ final class LibraryViewModel: ObservableObject {
         let container = context.container
         let limit = highlightSectionLimit
         let visibleConnectionIds = Set(connections.map(\.id))
+        let mediaServerConnectionIds = Set(connections.filter(\.type.isMediaServer).map(\.id))
         let hiddenConnectionIds = Set(serverConnectionErrors.keys)
+        let cachedRecordKeys = await MetadataCache.shared.existingRecordKeys()
 
         return try await Task.detached(priority: .userInitiated) {
             let bgCtx = ModelContext(container)
             func isVisibleHighlight(_ item: MediaItem) -> Bool {
-                guard let sourceConnectionId = item.sourceConnectionId else {
-                    return true
+                guard item.isInLibrary,
+                      !DirectLinkLibrary.isDirectLink(item),
+                      let sourceConnectionId = item.sourceConnectionId else {
+                    return false
                 }
                 if hiddenConnectionIds.contains(sourceConnectionId) {
                     return false
@@ -1210,16 +1257,23 @@ final class LibraryViewModel: ObservableObject {
 
             // 继续观看：lastPlayedAt 非空即视为可恢复播放，不再额外按 mediaType 过滤，
             // 让 Emby resume API 返回的 Episode 也能进入这个区。
+            // 非媒体服务器（扫描入库文件类）仅保留已成功获取元数据的条目。
             let playedDescriptor = FetchDescriptor<MediaItem>(
                 predicate: Self.recentlyPlayedPredicate,
                 sortBy: [SortDescriptor(\.lastPlayedAt, order: .reverse)]
             )
             let playedItems = try bgCtx.fetch(playedDescriptor).filter { item in
-                guard isVisibleHighlight(item) else { return false }
+                guard isVisibleHighlight(item),
+                      let sourceConnectionId = item.sourceConnectionId else {
+                    return false
+                }
                 if item.mediaType == .tvShow, item.fileURL.scheme == "vanmo" {
                     return false
                 }
-                return true
+                if mediaServerConnectionIds.contains(sourceConnectionId) {
+                    return true
+                }
+                return LibraryMetadataEnricher.hasResolvedMetadata(for: item, cachedRecordKeys: cachedRecordKeys)
             }
 
             let favoriteItems = try bgCtx.fetch(Self.favoriteDescriptor).filter(isVisibleHighlight)

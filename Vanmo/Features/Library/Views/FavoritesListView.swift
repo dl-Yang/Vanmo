@@ -534,7 +534,7 @@ private final class FavoritesListViewModel: ObservableObject {
             while collectedIds.count < target {
                 var descriptor = FetchDescriptor<MediaItem>(
                     predicate: #Predicate<MediaItem> { item in
-                        item.isFavorite
+                        item.isFavorite && item.isInLibrary && item.sourceConnectionId != nil
                     },
                     sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
                 )

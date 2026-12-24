@@ -382,6 +382,10 @@ struct LibraryView: View {
                 favoritesStackedSection
             }
 
+            if !viewModel.recentlyAddedItems.isEmpty {
+                recentlyAddedSection
+            }
+
             if !viewModel.folderBookmarks.isEmpty {
                 folderBookmarksSection
             }
@@ -559,6 +563,104 @@ struct LibraryView: View {
         }
         .buttonStyle(CatScaleButtonStyle())
         .padding(.horizontal, CatDesign.horizontalMargin)
+    }
+
+    // MARK: - Recently Added
+
+    private var recentlyAddedSection: some View {
+        let items = viewModel.recentlyAddedItems
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text(L10n.tr("最近添加"))
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(CatDesign.textIvory)
+                    .lineLimit(1)
+
+                if let badge = viewModel.recentlyAddedBadgeText {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(CatDesign.textMuted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(CatDesign.surfacePill, in: Capsule())
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                CatStretchingDivider()
+
+                Button {
+                    openRecentlyAddedSeeAll()
+                } label: {
+                    Text(L10n.tr("查看全部"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(CatDesign.textMuted)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(CatDesign.surfacePill, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, CatDesign.horizontalMargin)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(items, id: \.id) { item in
+                        Button {
+                            openRecentlyAddedItem(item)
+                        } label: {
+                            CatMediaPosterCard(
+                                item: item,
+                                subtitle: folderPreviewSubtitle(item),
+                                width: posterWidth
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, CatDesign.horizontalMargin)
+                .padding(.bottom, 4)
+                .background {
+                    ScrollViewPanObserver { id, active in
+                        handleScrollGestureActive(observerID: id, active: active, reason: "recentlyAddedScrollPan")
+                    }
+                }
+            }
+            .scrollClipDisabled()
+        }
+    }
+
+    private func openRecentlyAddedSeeAll() {
+        inlinePreviewController.stop(reason: "openRecentlyAdded")
+        for connection in viewModel.orderedEmbyConnections {
+            if let firstFolder = viewModel.homeVisibleFolders(for: connection.id).first {
+                selectedFolderDestination = HomeFolderDestination(folder: firstFolder, connection: connection)
+                return
+            }
+        }
+        for connection in viewModel.orderedScannedConnections {
+            if let firstFolder = viewModel.homeVisibleScannedFolders(for: connection.id).first {
+                selectedFolderDestination = HomeFolderDestination(folder: firstFolder, connection: connection)
+                return
+            }
+        }
+    }
+
+    private func openRecentlyAddedItem(_ item: MediaItem) {
+        inlinePreviewController.stop(reason: "openRecentlyAddedItem")
+        if let connId = item.sourceConnectionId,
+           let conn = connectionsViewModel.savedConnections.first(where: { $0.id == connId }),
+           !usesServerCollectionAPI(conn),
+           item.mediaType == .tvEpisode || item.mediaType == .tvShow {
+            selectedScannedShowRoute = ContinueWatchingScannedShowRoute(
+                connection: conn,
+                showTitle: item.showTitle ?? item.title,
+                parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
+            )
+            return
+        }
+        selectedMediaItemID = item.id
     }
 
     // MARK: - Folder Bookmarks

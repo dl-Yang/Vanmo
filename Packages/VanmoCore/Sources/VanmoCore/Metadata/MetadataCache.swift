@@ -10,6 +10,8 @@ public actor MetadataCache {
     private let imageDownloadConcurrency = 4
 
     private var index = MetadataCacheIndex()
+    private var hasLoadedIndex = false
+    private var indexLoadFailed = false
     private var activeImageCachingKeys: Set<String> = []
     private var pendingImageRecords: [String: MetadataCacheRecord] = [:]
     private var pendingEpisodes: [String: [String: CachedEpisodeInfo]] = [:]
@@ -17,6 +19,23 @@ public actor MetadataCache {
     public func load(for key: MetadataCacheKey) -> MetadataCacheRecord? {
         loadIndexIfNeeded()
         return index.records[key.cacheKey]
+    }
+
+    public func isNotFound(for key: MetadataCacheKey) -> Bool {
+        loadIndexIfNeeded()
+        return index.notFoundKeys[key.cacheKey] != nil
+    }
+
+    public func markNotFound(for key: MetadataCacheKey) throws {
+        loadIndexIfNeeded()
+        guard index.records[key.cacheKey] == nil else { return }
+        index.notFoundKeys[key.cacheKey] = Date()
+        try persistIndex()
+    }
+
+    public func existingRecordKeys() -> Set<String> {
+        loadIndexIfNeeded()
+        return Set(index.records.keys)
     }
 
     public func rootDirectoryURL() throws -> URL {
@@ -37,6 +56,7 @@ public actor MetadataCache {
         }
         stored.fetchedAt = Date()
         index.records[record.key.cacheKey] = stored
+        index.notFoundKeys.removeValue(forKey: record.key.cacheKey)
         try persistIndex()
         return stored
     }
@@ -253,6 +273,8 @@ public actor MetadataCache {
             try FileManager.default.removeItem(at: root)
         }
         index = MetadataCacheIndex()
+        hasLoadedIndex = true
+        indexLoadFailed = false
         pendingEpisodes.removeAll()
         pendingImageRecords.removeAll()
     }
@@ -287,6 +309,9 @@ public actor MetadataCache {
 
         var request = URLRequest(url: remoteURL)
         request.timeoutInterval = 20
+        if remoteURL.host?.lowercased().contains("wikimedia.org") == true {
+            request.setValue("Vanmo/1.0 (media-metadata-client)", forHTTPHeaderField: "User-Agent")
+        }
         if let token = EmbyCredentialStore.token,
            remoteURL.absoluteString.contains("api_key=") == false,
            remoteURL.host == EmbyCredentialStore.baseURL.flatMap({ URL(string: $0)?.host }) {
@@ -301,22 +326,37 @@ public actor MetadataCache {
     }
 
     private func loadIndexIfNeeded() {
-        guard index.records.isEmpty else { return }
+        guard !hasLoadedIndex else { return }
         do {
             let url = try indexURL(createDirectoryIfNeeded: false)
-            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                hasLoadedIndex = true
+                indexLoadFailed = false
+                return
+            }
             let data = try Data(contentsOf: url)
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             let loaded = try decoder.decode(MetadataCacheIndex.self, from: data)
-            guard loaded.schemaVersion == MetadataCacheIndex.currentSchemaVersion else { return }
+            guard loaded.schemaVersion == MetadataCacheIndex.currentSchemaVersion else {
+                indexLoadFailed = true
+                VanmoLogger.metadata.error("[MetadataCache] schema mismatch: found \(loaded.schemaVersion), expected \(MetadataCacheIndex.currentSchemaVersion)")
+                return
+            }
             index = loaded
+            hasLoadedIndex = true
+            indexLoadFailed = false
         } catch {
+            indexLoadFailed = true
             VanmoLogger.metadata.error("[MetadataCache] load index failed: \(error.localizedDescription)")
         }
     }
 
     private func persistIndex() throws {
+        guard !indexLoadFailed else {
+            VanmoLogger.metadata.error("[MetadataCache] skip persistIndex because previous load failed")
+            return
+        }
         let url = try indexURL(createDirectoryIfNeeded: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -420,29 +460,69 @@ public actor MetadataCache {
         into refreshed: MetadataCacheRecord
     ) -> MetadataCacheRecord {
         var merged = refreshed
-        if existing.logoRemoteURL == refreshed.logoRemoteURL {
+        if (merged.overview?.isEmpty ?? true), let previous = existing.overview, !previous.isEmpty {
+            merged.overview = previous
+        }
+        if (merged.originalTitle?.isEmpty ?? true), let previous = existing.originalTitle, !previous.isEmpty {
+            merged.originalTitle = previous
+        }
+        if merged.year == nil {
+            merged.year = existing.year
+        }
+        if merged.tmdbID == nil {
+            merged.tmdbID = existing.tmdbID
+        }
+        if (merged.director?.isEmpty ?? true), let previous = existing.director, !previous.isEmpty {
+            merged.director = previous
+        }
+        if merged.genres.isEmpty, !existing.genres.isEmpty {
+            merged.genres = existing.genres
+        }
+        if merged.originCountry.isEmpty, !existing.originCountry.isEmpty {
+            merged.originCountry = existing.originCountry
+        }
+        if merged.cast.isEmpty, !existing.cast.isEmpty {
+            merged.cast = existing.cast
+        }
+        if merged.posterRemoteURL == nil {
+            merged.posterRemoteURL = existing.posterRemoteURL
+        }
+        if merged.logoRemoteURL == nil {
+            merged.logoRemoteURL = existing.logoRemoteURL
+            merged.logoLocalPath = existing.logoLocalPath
+        } else if existing.logoRemoteURL == merged.logoRemoteURL {
             merged.logoLocalPath = existing.logoLocalPath
         }
-        if existing.backdropRemoteURL == refreshed.backdropRemoteURL {
+        if merged.backdropRemoteURL == nil {
+            merged.backdropRemoteURL = existing.backdropRemoteURL
+            merged.backdropLocalPath = existing.backdropLocalPath
+        } else if existing.backdropRemoteURL == merged.backdropRemoteURL {
             merged.backdropLocalPath = existing.backdropLocalPath
         }
+        if merged.backdropRemoteURLs.isEmpty, !existing.backdropRemoteURLs.isEmpty {
+            merged.backdropRemoteURLs = existing.backdropRemoteURLs
+        }
 
-        let existingCast = Dictionary(
-            existing.castMembers.map { ($0.id, $0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
-        merged.castMembers = refreshed.castMembers.map { member in
-            guard let cached = existingCast[member.id],
-                  cached.profileRemoteURL == member.profileRemoteURL else {
-                return member
-            }
-            return CachedCastMember(
-                id: member.id,
-                name: member.name,
-                role: member.role,
-                profileLocalPath: cached.profileLocalPath,
-                profileRemoteURL: member.profileRemoteURL
+        if refreshed.castMembers.isEmpty, !existing.castMembers.isEmpty {
+            merged.castMembers = existing.castMembers
+        } else {
+            let existingCast = Dictionary(
+                existing.castMembers.map { ($0.id, $0) },
+                uniquingKeysWith: { _, latest in latest }
             )
+            merged.castMembers = refreshed.castMembers.map { member in
+                guard let cached = existingCast[member.id],
+                      cached.profileRemoteURL == member.profileRemoteURL || member.profileRemoteURL == nil else {
+                    return member
+                }
+                return CachedCastMember(
+                    id: member.id,
+                    name: member.name,
+                    role: member.role ?? cached.role,
+                    profileLocalPath: cached.profileLocalPath,
+                    profileRemoteURL: member.profileRemoteURL ?? cached.profileRemoteURL
+                )
+            }
         }
         merged.episodes = mergeEpisodes(existing.episodes, with: refreshed.episodes)
         return merged

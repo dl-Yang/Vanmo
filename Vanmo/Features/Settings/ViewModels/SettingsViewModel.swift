@@ -75,11 +75,17 @@ final class SettingsViewModel: ObservableObject {
     @Published var openSubtitlesPassword = ""
     @Published var openSubtitlesStatusMessage: String?
     @Published var isTestingOpenSubtitles = false
+    @Published var fanartPersonalAPIKey = ""
+    @Published var fanartStatusMessage: String?
+    @Published private(set) var hasSavedFanartPersonalAPIKey = false
 
     init() {
         openSubtitlesAPIKey = OpenSubtitlesCredentialStore.apiKey ?? ""
         openSubtitlesUsername = OpenSubtitlesCredentialStore.username ?? ""
         openSubtitlesPassword = OpenSubtitlesCredentialStore.password ?? ""
+        let savedFanartKey = FanartCredentialStore.personalAPIKey
+        fanartPersonalAPIKey = savedFanartKey ?? ""
+        hasSavedFanartPersonalAPIKey = savedFanartKey != nil
     }
 
     var appVersion: String {
@@ -194,7 +200,32 @@ final class SettingsViewModel: ObservableObject {
         openSubtitlesAPIKey = ""
         openSubtitlesUsername = ""
         openSubtitlesPassword = ""
-            openSubtitlesStatusMessage = L10n.tr("OpenSubtitles 配置已清除")
+        openSubtitlesStatusMessage = L10n.tr("OpenSubtitles 配置已清除")
+    }
+
+    func saveFanartPersonalAPIKey() {
+        do {
+            try FanartCredentialStore.savePersonalAPIKey(fanartPersonalAPIKey)
+            let trimmed = fanartPersonalAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            fanartPersonalAPIKey = trimmed
+            hasSavedFanartPersonalAPIKey = !trimmed.isEmpty
+            fanartStatusMessage = trimmed.isEmpty
+                ? L10n.tr("Fanart.tv Personal Key 已清除")
+                : L10n.tr("Fanart.tv Personal Key 已保存")
+        } catch {
+            fanartStatusMessage = error.localizedDescription
+        }
+    }
+
+    func clearFanartPersonalAPIKey() {
+        do {
+            try FanartCredentialStore.clearPersonalAPIKey()
+            fanartPersonalAPIKey = ""
+            hasSavedFanartPersonalAPIKey = false
+            fanartStatusMessage = L10n.tr("Fanart.tv Personal Key 已清除")
+        } catch {
+            fanartStatusMessage = error.localizedDescription
+        }
     }
 
     func resetAllSettings() {

@@ -763,7 +763,7 @@ final class PlayerViewModel: ObservableObject {
         guard generation == mediaGeneration else { return }
         resetPlaybackMetadata()
 
-        let originalURL = await resolveCloudDriveStreamURLIfNeeded(item.fileURL)
+        let originalURL = try await resolveCloudDriveStreamURLIfNeeded(item.fileURL)
         let playbackURL = try await resolveDiscPlaybackURLIfNeeded(originalURL)
         guard generation == mediaGeneration else { return }
         directPlaybackURL = playbackURL
@@ -1055,7 +1055,7 @@ final class PlayerViewModel: ObservableObject {
     /// `MediaItem.fileURL` 的版本很可能在播放时已经过期；这里按 `sourceConnectionId + serverId`
     /// 重新连接对应服务、换一个新鲜直链再播放。Google Drive 的 API URL 本身不过期（靠下面的
     /// headerProvider 动态带 Bearer），不需要这一步；非 OAuth 网盘也直接跳过。
-    private func resolveCloudDriveStreamURLIfNeeded(_ url: URL) async -> URL {
+    private func resolveCloudDriveStreamURLIfNeeded(_ url: URL) async throws -> URL {
         guard PlaybackURLResolver.isPlaceholder(url),
               let connectionId = item.sourceConnectionId,
               let modelContext else { return url }
@@ -1064,7 +1064,7 @@ final class PlayerViewModel: ObservableObject {
             predicate: #Predicate { $0.id == connectionId }
         )
         guard let connection = try? modelContext.fetch(descriptor).first else {
-            return url
+            throw PlayerError.networkError(L10n.tr("找不到对应的连接配置"))
         }
 
         let service = RemoteServiceFactory.create(for: connection.type)
@@ -1074,8 +1074,8 @@ final class PlayerViewModel: ObservableObject {
             defer { Task { await service.disconnect() } }
             return try await PlaybackURLResolver.resolvePlaybackURL(item: item, service: service)
         } catch {
-            VanmoLogger.player.error("[PlayerVM] 重新解析 \(connection.type.displayName) 播放地址失败，回退到缓存 URL: \(error.localizedDescription)")
-            return url
+            VanmoLogger.player.error("[PlayerVM] 重新解析 \(connection.type.displayName) 播放地址失败: \(error.localizedDescription)")
+            throw PlayerError.networkError(error.localizedDescription)
         }
     }
 
@@ -1093,7 +1093,8 @@ final class PlayerViewModel: ObservableObject {
                     url: url,
                     startPosition: startPosition,
                     headers: headers,
-                    isLiveStream: item.isLiveStream
+                    isLiveStream: item.isLiveStream,
+                    disablePersistentConnection: usesOfficialDownloadLink()
                 )
             }
             return

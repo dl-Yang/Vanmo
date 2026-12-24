@@ -66,6 +66,7 @@ public final class MediaItem {
     public var isProgressCloudSynced: Bool
     /// 是否允许通过 CloudKit 同步收藏状态（媒体服务器条目以服务端为准）。
     public var isFavoriteCloudSynced: Bool
+    public var isInLibrary: Bool = true
 
     public var audioTracks: [AudioTrackInfo]
     public var subtitleTracks: [SubtitleTrackInfo]
@@ -99,6 +100,7 @@ public final class MediaItem {
         self.isFavorite = false
         self.isProgressCloudSynced = true
         self.isFavoriteCloudSynced = true
+        self.isInLibrary = true
         self.addedAt = Date()
         self.genres = []
         self.cast = []

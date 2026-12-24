@@ -134,10 +134,21 @@ final class FileBrowserLibraryTests: XCTestCase {
         XCTAssertTrue(PlaybackURLResolver.isPlaceholder(resolved.fileURL))
         XCTAssertFalse(resolved.fileURL.absoluteString.contains("secret"))
         XCTAssertTrue(resolved.isProgressCloudSynced)
+        XCTAssertFalse(resolved.isInLibrary)
+        XCTAssertFalse(ScanLibraryQueries.hasMediaItems(connectionId: connectionId, in: context))
         XCTAssertEqual(
             FileBrowserLibrary.existingItem(connectionId: connectionId, path: "/Movies/new.mkv", in: context)?.id,
             candidate.id
         )
+    }
+
+    @MainActor
+    func testDirectLinkUpsertMarksNotInLibrary() throws {
+        let context = try makeContext()
+        let url = URL(string: "https://cdn.example/video.mp4")!
+        let item = try DirectLinkLibrary.upsert(url: url, in: context)
+        XCTAssertFalse(item.isInLibrary)
+        XCTAssertTrue(DirectLinkLibrary.isDirectLink(item))
     }
 
     @MainActor

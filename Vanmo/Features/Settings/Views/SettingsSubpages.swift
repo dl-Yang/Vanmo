@@ -413,10 +413,12 @@ struct MetadataCacheSettingsView: View {
             }
             .buttonStyle(.plain)
 
-            Text(L10n.tr("仅 Emby、Jellyfin、Plex 媒体条目支持元数据刷新。关闭自动下载后，仍可在详情页通过右上角刷新按钮手动更新。"))
+            Text(L10n.tr("支持 Emby、Jellyfin、Plex 以及已同步入库的文件类媒体条目（使用 Wikidata 与 Fanart.tv）。关闭自动下载后，仍可在详情页通过右上角刷新按钮手动更新。"))
                 .font(.system(size: 11.5))
                 .foregroundStyle(CatDesign.textMuted)
                 .lineSpacing(3)
+
+            fanartSection
         }
         .task {
             await viewModel.calculateMetadataCacheSize()
@@ -429,6 +431,78 @@ struct MetadataCacheSettingsView: View {
         } message: {
             Text(L10n.tr("确定要删除所有元数据缓存吗？已保存的媒体信息不会被删除，但 Logo、演职人员头像和单集封面等缓存图片将被移除。"))
         }
+    }
+
+    private var fanartSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Fanart.tv Personal Key")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(CatDesign.textIvory)
+
+            SecureField(
+                "",
+                text: $viewModel.fanartPersonalAPIKey,
+                prompt: Text(L10n.tr("可选，留空则使用默认 Project Key")).foregroundStyle(CatDesign.textDim)
+            )
+            .font(.system(size: 13))
+            .foregroundStyle(CatDesign.textIvory)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(CatDesign.surfacePill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(CatDesign.strokeGlass, lineWidth: 0.75)
+            )
+
+            HStack(spacing: 10) {
+                Button {
+                    viewModel.saveFanartPersonalAPIKey()
+                } label: {
+                    Text(L10n.tr("保存"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(CatDesign.bgObsidian)
+                        .padding(.horizontal, 16)
+                        .frame(height: 34)
+                        .background(CatDesign.accentAmber, in: Capsule())
+                }
+                .buttonStyle(.plain)
+
+                if !viewModel.fanartPersonalAPIKey.isEmpty || viewModel.hasSavedFanartPersonalAPIKey {
+                    Button(L10n.tr("清除"), role: .destructive) {
+                        viewModel.clearFanartPersonalAPIKey()
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(CatDesign.dangerRed)
+                }
+
+                Spacer()
+            }
+
+            if let message = viewModel.fanartStatusMessage, !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(CatDesign.accentAmber)
+            }
+
+            Link(destination: FanartCredentialStore.personalKeyHelpURL) {
+                HStack(spacing: 4) {
+                    Text(L10n.tr("获取 Fanart.tv Personal Key"))
+                        .font(.system(size: 11.5, weight: .medium))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(CatDesign.accentAmber)
+            }
+
+            Text(L10n.tr("Personal Key 保存在本机 Keychain 中，不同步至 iCloud；填写后可优先于默认 Project Key 请求最新海报、Logo 与背景图。"))
+                .font(.system(size: 11))
+                .foregroundStyle(CatDesign.textMuted)
+                .lineSpacing(2)
+        }
+        .padding(14)
+        .catGlassCard(cornerRadius: 20)
     }
 }
 

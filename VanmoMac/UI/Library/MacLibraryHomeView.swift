@@ -332,20 +332,15 @@ struct MacLibraryHomeView: View {
         }
 
         for folder in allOrderedFolders {
-            for item in libraryViewModel.previewItems(for: folder) where !item.isDeleted {
-                let key = item.serverId ?? item.id.uuidString
+            for item in libraryViewModel.previewItems(for: folder) where !item.isDeleted && item.isInLibrary {
+                let key = "\(item.sourceConnectionId?.uuidString ?? "local")::\(item.serverId ?? item.id.uuidString)"
                 if seenKeys.insert(key).inserted {
                     result.append(item)
                 }
             }
         }
 
-        for item in libraryViewModel.recentlyPlayed where !item.isDeleted {
-            let key = item.serverId ?? item.id.uuidString
-            if seenKeys.insert(key).inserted {
-                result.append(item)
-            }
-        }
+        result.sort { $0.addedAt > $1.addedAt }
         return result
     }
 
@@ -385,15 +380,19 @@ struct MacLibraryHomeView: View {
                 badgeText: recentlyAddedBadgeText,
                 actionTitle: L10n.tr("查看全部"),
                 action: {
-                    if let firstConnection = libraryViewModel.orderedEmbyConnections.first,
-                       let firstFolder = libraryViewModel.homeVisibleFolders(for: firstConnection.id).first {
-                        openFolderList(folder: firstFolder, connection: firstConnection)
-                    } else if let firstConnection = libraryViewModel.orderedScannedConnections.first,
-                              let firstFolder = libraryViewModel.homeVisibleScannedFolders(for: firstConnection.id).first {
-                        openFolderList(folder: firstFolder, connection: firstConnection)
-                    } else {
-                        appState.selectLibrarySection(.favorites)
+                    for connection in libraryViewModel.orderedEmbyConnections {
+                        if let firstFolder = libraryViewModel.homeVisibleFolders(for: connection.id).first {
+                            openFolderList(folder: firstFolder, connection: connection)
+                            return
+                        }
                     }
+                    for connection in libraryViewModel.orderedScannedConnections {
+                        if let firstFolder = libraryViewModel.homeVisibleScannedFolders(for: connection.id).first {
+                            openFolderList(folder: firstFolder, connection: connection)
+                            return
+                        }
+                    }
+                    appState.selectLibrarySection(.favorites)
                 }
             )
 

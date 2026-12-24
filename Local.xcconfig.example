@@ -26,3 +26,8 @@ VANMO_YANDEX_DISK_CLIENT_ID =
 
 // Baidu Netdisk AppKey (implicit grant, no secret).
 VANMO_BAIDU_NETDISK_APP_KEY =
+
+// Fanart.tv Project API Key (default app key for posters, logos, backdrops, and portraits).
+// Users can optionally supply a Personal API Key in Settings (stored in Keychain).
+// Get a project key at https://fanart.tv/get-an-api-key/
+VANMO_FANART_PROJECT_API_KEY =

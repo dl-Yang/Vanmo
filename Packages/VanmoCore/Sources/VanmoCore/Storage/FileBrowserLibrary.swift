@@ -124,6 +124,7 @@ public enum FileBrowserLibrary {
         } else {
             candidate.fileURL = connectionType.catalogPlaybackURL(serverPath: file.path)
         }
+        candidate.isInLibrary = false
         context.insert(candidate)
         try? context.save()
         return candidate

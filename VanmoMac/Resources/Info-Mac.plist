@@ -39,6 +39,11 @@
 		<key>BaiduNetdiskAppKey</key>
 		<string>$(VANMO_BAIDU_NETDISK_APP_KEY)</string>
 	</dict>
+	<key>VanmoFanartCredentials</key>
+	<dict>
+		<key>ProjectAPIKey</key>
+		<string>$(VANMO_FANART_PROJECT_API_KEY)</string>
+	</dict>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

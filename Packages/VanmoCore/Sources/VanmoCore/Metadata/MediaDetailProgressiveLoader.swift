@@ -18,6 +18,7 @@ public enum MediaDetailLoadEvent: Sendable {
 @MainActor
 public final class MediaDetailProgressiveLoader {
     typealias CacheLoader = (MetadataCacheKey) async -> MetadataCacheRecord?
+    typealias NotFoundChecker = (MetadataCacheKey) async -> Bool
     typealias MetadataLoader = (
         MediaItem,
         Bool,
@@ -35,6 +36,7 @@ public final class MediaDetailProgressiveLoader {
     typealias ArtworkScheduler = (MetadataCacheRecord) async -> Void
 
     private let loadCache: CacheLoader
+    private let isNotFound: NotFoundChecker
     private let loadMetadata: MetadataLoader
     private let loadSeasons: SeasonLoader
     private let loadCollections: CollectionLoader
@@ -44,6 +46,9 @@ public final class MediaDetailProgressiveLoader {
     public init() {
         loadCache = { key in
             await MetadataCache.shared.load(for: key)
+        }
+        isNotFound = { key in
+            await MetadataCache.shared.isNotFound(for: key)
         }
         loadMetadata = { item, force, connection in
             try await MetadataRefreshCoordinator.shared.prepareRefreshDraft(
@@ -64,6 +69,7 @@ public final class MediaDetailProgressiveLoader {
 
     init(
         loadCache: @escaping CacheLoader,
+        isNotFound: @escaping NotFoundChecker = { _ in false },
         loadMetadata: @escaping MetadataLoader,
         loadSeasons: @escaping SeasonLoader,
         loadCollections: @escaping CollectionLoader,
@@ -71,6 +77,7 @@ public final class MediaDetailProgressiveLoader {
         scheduleArtwork: @escaping ArtworkScheduler
     ) {
         self.loadCache = loadCache
+        self.isNotFound = isNotFound
         self.loadMetadata = loadMetadata
         self.loadSeasons = loadSeasons
         self.loadCollections = loadCollections
@@ -103,8 +110,22 @@ public final class MediaDetailProgressiveLoader {
 #endif
                 }
 
+                let shouldAutoFetchMetadata: Bool
+                if autoDownloadMetadata {
+                    if force {
+                        shouldAutoFetchMetadata = true
+                    } else if await isNotFound(key) {
+                        VanmoLogger.metadata.info("[MetadataFlow] skipAutoFetchNotFound title=\(item.title, privacy: .public)")
+                        shouldAutoFetchMetadata = false
+                    } else {
+                        shouldAutoFetchMetadata = true
+                    }
+                } else {
+                    shouldAutoFetchMetadata = false
+                }
+
                 await withTaskGroup(of: MediaDetailLoadEvent?.self) { group in
-                    if autoDownloadMetadata {
+                    if shouldAutoFetchMetadata {
                         group.addTask { @MainActor [
                             loadMetadata = self.loadMetadata,
                             storeRecord = self.storeRecord,

@@ -26,4 +26,23 @@ public enum StreamingRequestHeaders {
             return nil
         }
     }
+
+    public static func extractUserAgent(
+        from headers: [String: String]
+    ) -> (userAgent: String?, headers: [String: String]) {
+        var userAgent: String?
+        var remaining: [String: String] = [:]
+        remaining.reserveCapacity(headers.count)
+        for (name, value) in headers {
+            if name.caseInsensitiveCompare("User-Agent") == .orderedSame {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    userAgent = trimmed
+                }
+            } else {
+                remaining[name] = value
+            }
+        }
+        return (userAgent, remaining)
+    }
 }

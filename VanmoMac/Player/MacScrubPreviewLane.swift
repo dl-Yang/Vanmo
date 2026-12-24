@@ -106,8 +106,10 @@ final class MacScrubPreviewLane {
                 try await previewSession.open(url: url)
             } else {
                 let isLocalhostProxy = PrefetchConfig.isProxyURL(url)
+                let extracted = StreamingRequestHeaders.extractUserAgent(from: sourceHeaders)
                 let network = NetworkConfiguration(
-                    headers: sourceHeaders,
+                    headers: extracted.headers,
+                    userAgent: extracted.userAgent,
                     timeoutSeconds: 10,
                     persistentConnection: !isLocalhostProxy,
                     isSeekable: true,

@@ -9,6 +9,7 @@ public final class ScanCoordinator: ObservableObject {
     @Published public private(set) var lastResult: ScanResult?
 
     private var scanTask: Task<Void, Never>?
+    private var postScanTask: Task<Void, Never>?
     private var pauseContinuation: CheckedContinuation<Void, Never>?
     private var activeJob: ScanJobRecord?
     private var activeService: RemoteFileService?
@@ -23,6 +24,8 @@ public final class ScanCoordinator: ObservableObject {
         guard isActive else { return }
         controlState = .cancelling
         scanTask?.cancel()
+        postScanTask?.cancel()
+        postScanTask = nil
         resumeIfPaused()
     }
 
@@ -125,7 +128,21 @@ public final class ScanCoordinator: ObservableObject {
                     "done status=\(aggregate.status.rawValue) inserted=\(aggregate.insertedItems.count) updated=\(aggregate.updatedCount) unchanged=\(aggregate.unchangedCount) movies=\(aggregate.stats.movieCount) episodes=\(aggregate.stats.tvEpisodeCount) thumbs=\(thumbnailItems.count)"
                 )
                 if !thumbnailItems.isEmpty {
-                    Task {
+                    let shouldEnrichMetadata = UserDefaults.standard.object(forKey: "metadata.autoDownload") as? Bool ?? true
+                    let groups = shouldEnrichMetadata
+                        ? LibraryMetadataEnricher.makeGroups(from: thumbnailItems)
+                        : []
+                    VanmoLogger.metadata.info("[MetadataFlow] scanPostTask autoDownload=\(shouldEnrichMetadata, privacy: .public) items=\(thumbnailItems.count, privacy: .public) groups=\(groups.count, privacy: .public) hasProjectKey=\(FanartCredentialStore.projectAPIKey != nil, privacy: .public) hasPersonalKey=\(FanartCredentialStore.personalAPIKey != nil, privacy: .public)")
+                    postScanTask?.cancel()
+                    postScanTask = Task {
+                        if !groups.isEmpty {
+                            await LibraryMetadataEnricher.shared.enrich(
+                                groups: groups,
+                                modelContainer: modelContainer
+                            )
+                        }
+                        guard !Task.isCancelled else { return }
+                        VanmoLogger.metadata.info("[MetadataFlow] scanPostTask thumbnailsStart items=\(thumbnailItems.count, privacy: .public)")
                         await VideoThumbnailQueue.shared.enqueue(items: thumbnailItems, in: context)
                     }
                 }

@@ -474,6 +474,9 @@ final class MacMediaDetailStore: ObservableObject {
         item: MediaItem
     ) {
         metadataCacheRecord = record
+        if record.source == .fanart {
+            LibraryMetadataEnricher.apply(record: record, to: item)
+        }
         var snapshot = summaryState.content ?? baseContent(for: item)
         if let overview = record.overview, !overview.isEmpty {
             snapshot.enrichedOverview = overview

@@ -130,5 +130,10 @@
 		<key>YandexDiskClientID</key>
 		<string>$(VANMO_YANDEX_DISK_CLIENT_ID)</string>
 	</dict>
+	<key>VanmoFanartCredentials</key>
+	<dict>
+		<key>ProjectAPIKey</key>
+		<string>$(VANMO_FANART_PROJECT_API_KEY)</string>
+	</dict>
 </dict>
 </plist>

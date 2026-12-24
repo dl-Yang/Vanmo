@@ -873,13 +873,35 @@ struct MacMediaDetailView: View {
                         HStack(spacing: 22) {
                             ForEach(members) { member in
                                 VStack(spacing: 8) {
-                                    MacRemoteImage(url: member.profileURL)
-                                        .frame(width: 78, height: 78)
-                                        .clipShape(Circle())
-                                        .overlay {
-                                            Circle()
-                                                .strokeBorder(theme.strokeGlass, lineWidth: 0.9)
-                                        }
+                                    if let profileURL = member.profileURL {
+                                        KFImage(profileURL)
+                                            .requestModifier(AnyModifier { request in
+                                                var modified = request
+                                                if modified.url?.host?.lowercased().contains("wikimedia.org") == true {
+                                                    modified.setValue("Vanmo/1.0 (media-metadata-client)", forHTTPHeaderField: "User-Agent")
+                                                }
+                                                return modified
+                                            })
+                                            .placeholder {
+                                                castAvatarFallback(name: member.name)
+                                            }
+                                            .fade(duration: profileURL.isFileURL ? 0 : 0.2)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 78, height: 78)
+                                            .clipShape(Circle())
+                                            .overlay {
+                                                Circle()
+                                                    .strokeBorder(theme.strokeGlass, lineWidth: 0.9)
+                                            }
+                                    } else {
+                                        castAvatarFallback(name: member.name)
+                                            .frame(width: 78, height: 78)
+                                            .overlay {
+                                                Circle()
+                                                    .strokeBorder(theme.strokeGlass, lineWidth: 0.9)
+                                            }
+                                    }
 
                                     Text(member.name)
                                         .font(.system(size: 12.5, weight: .semibold))
@@ -903,6 +925,18 @@ struct MacMediaDetailView: View {
                 }
             }
         }
+    }
+
+    private func castAvatarFallback(name: String) -> some View {
+        let initial = name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+        return ZStack {
+            Circle()
+                .fill(theme.surfacePill)
+            Text(initial)
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .foregroundStyle(theme.secondaryText)
+        }
+        .frame(width: 78, height: 78)
     }
 
     private var observedTechnicalSpecsSection: some View {

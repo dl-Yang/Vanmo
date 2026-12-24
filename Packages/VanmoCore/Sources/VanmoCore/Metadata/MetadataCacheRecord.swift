@@ -4,6 +4,7 @@ public enum MetadataSource: String, Codable, Sendable {
     case emby
     case jellyfin
     case plex
+    case fanart
 }
 
 public struct CachedEpisodeInfo: Codable, Sendable, Identifiable {
@@ -307,9 +308,28 @@ public struct MetadataCacheIndex: Codable, Sendable {
 
     public let schemaVersion: Int
     public var records: [String: MetadataCacheRecord]
+    public var notFoundKeys: [String: Date]
 
-    public init(schemaVersion: Int = Self.currentSchemaVersion, records: [String: MetadataCacheRecord] = [:]) {
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case records
+        case notFoundKeys
+    }
+
+    public init(
+        schemaVersion: Int = Self.currentSchemaVersion,
+        records: [String: MetadataCacheRecord] = [:],
+        notFoundKeys: [String: Date] = [:]
+    ) {
         self.schemaVersion = schemaVersion
         self.records = records
+        self.notFoundKeys = notFoundKeys
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        records = try container.decodeIfPresent([String: MetadataCacheRecord].self, forKey: .records) ?? [:]
+        notFoundKeys = try container.decodeIfPresent([String: Date].self, forKey: .notFoundKeys) ?? [:]
     }
 }

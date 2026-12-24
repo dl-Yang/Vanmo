@@ -478,18 +478,20 @@ else:
 
 for plist_path in ("Vanmo/Resources/Info.plist", "VanmoMac/Resources/Info-Mac.plist"):
     with open(root / plist_path, "rb") as handle:
-        credentials = plistlib.load(handle).get("VanmoOAuthCredentials")
-    if not isinstance(credentials, dict) or not credentials:
-        fail_check(f"{plist_path} is missing VanmoOAuthCredentials")
-        continue
-    literal_keys = [
-        key for key, value in credentials.items()
-        if not re.fullmatch(r"\$\(VANMO_[A-Z0-9_]+\)", str(value))
-    ]
-    if literal_keys:
-        fail_check(f"{plist_path} VanmoOAuthCredentials must only reference $(VANMO_*): {', '.join(literal_keys)}")
-    else:
-        pass_check(f"{plist_path} VanmoOAuthCredentials only references build settings")
+        plist_data = plistlib.load(handle)
+    for dict_key in ("VanmoOAuthCredentials", "VanmoFanartCredentials"):
+        credentials = plist_data.get(dict_key)
+        if not isinstance(credentials, dict) or not credentials:
+            fail_check(f"{plist_path} is missing {dict_key}")
+            continue
+        literal_keys = [
+            key for key, value in credentials.items()
+            if not re.fullmatch(r"\$\(VANMO_[A-Z0-9_]+\)", str(value))
+        ]
+        if literal_keys:
+            fail_check(f"{plist_path} {dict_key} must only reference $(VANMO_*): {', '.join(literal_keys)}")
+        else:
+            pass_check(f"{plist_path} {dict_key} only references build settings")
 
 with open(root / "Vanmo/Resources/Info.plist", "rb") as handle:
     url_types = plistlib.load(handle).get("CFBundleURLTypes", [])

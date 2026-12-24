@@ -87,6 +87,24 @@ final class StreamingRequestHeadersTests: XCTestCase {
         XCTAssertFalse(ConnectionType.smb.usesOfficialDownloadLink)
     }
 
+    func testExtractUserAgentRemovesCaseInsensitiveHeader() {
+        let extracted = StreamingRequestHeaders.extractUserAgent(from: [
+            "user-agent": "pan.baidu.com",
+            "Authorization": "Bearer abc",
+        ])
+        XCTAssertEqual(extracted.userAgent, "pan.baidu.com")
+        XCTAssertEqual(extracted.headers, ["Authorization": "Bearer abc"])
+    }
+
+    func testExtractUserAgentIgnoresBlankValue() {
+        let extracted = StreamingRequestHeaders.extractUserAgent(from: [
+            "User-Agent": "   ",
+            "Accept": "*/*",
+        ])
+        XCTAssertNil(extracted.userAgent)
+        XCTAssertEqual(extracted.headers, ["Accept": "*/*"])
+    }
+
     func testOfficialPosterSourceLeavesKeyframeSourcesAlone() async {
         let result = await OfficialPosterSource.resolve(
             type: .googleDrive,

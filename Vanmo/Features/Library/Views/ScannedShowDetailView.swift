@@ -115,7 +115,7 @@ struct ScannedShowDetailView: View {
                 ]
             )
             episodes = ScannedShowGrouping.episodes(
-                from: try modelContext.fetch(descriptor),
+                from: try modelContext.fetch(descriptor).filter(\.isInLibrary),
                 connectionId: connection.id,
                 showTitle: showTitle,
                 parentDirectory: parentDirectory

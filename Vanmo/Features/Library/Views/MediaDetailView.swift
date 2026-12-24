@@ -1684,6 +1684,13 @@ private struct MediaDetailCastAvatar: View {
 
                 if let profileURL = member.profileURL {
                     KFImage(profileURL)
+                        .requestModifier(AnyModifier { request in
+                            var modified = request
+                            if modified.url?.host?.lowercased().contains("wikimedia.org") == true {
+                                modified.setValue("Vanmo/1.0 (media-metadata-client)", forHTTPHeaderField: "User-Agent")
+                            }
+                            return modified
+                        })
                         .placeholder {
                             Text(initial(for: member.name))
                                 .font(.system(size: 20, weight: .bold, design: .rounded))
@@ -2489,6 +2496,9 @@ final class MediaDetailStore: ObservableObject {
         item: MediaItem
     ) {
         metadataCacheRecord = record
+        if record.source == .fanart {
+            LibraryMetadataEnricher.apply(record: record, to: item)
+        }
         var snapshot = summaryState.content ?? baseContent(for: item)
         snapshot.posterURL = record.posterRemoteURL ?? snapshot.posterURL
         let resolvedBackdrops = record.resolvedBackdropURLs(rootDirectory: root)

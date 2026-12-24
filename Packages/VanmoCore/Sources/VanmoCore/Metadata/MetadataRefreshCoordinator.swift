@@ -16,8 +16,13 @@ public actor MetadataRefreshCoordinator {
     ) async throws -> MetadataCacheRecord {
         let key = MetadataCacheKey.from(item)
 
-        if !force, let cached = await cache.load(for: key) {
-            return cached
+        if !force {
+            if let cached = await cache.load(for: key) {
+                return cached
+            }
+            if await cache.isNotFound(for: key) {
+                throw MetadataRefreshError.notFound
+            }
         }
 
         let draft = try await buildDraft(for: item, key: key, connection: connection)
@@ -33,8 +38,13 @@ public actor MetadataRefreshCoordinator {
     ) async throws -> MetadataCacheRecord? {
         let key = MetadataCacheKey.from(item)
 
-        if !force, await cache.load(for: key) != nil {
-            return nil
+        if !force {
+            if await cache.load(for: key) != nil {
+                return nil
+            }
+            if await cache.isNotFound(for: key) {
+                return nil
+            }
         }
 
         return try await buildDraft(for: item, key: key, connection: connection)
@@ -52,6 +62,8 @@ public actor MetadataRefreshCoordinator {
             return try await buildPlexSeriesDraft(for: item, key: key, connection: connection)
         case .plexMovie:
             return try await buildPlexMovieDraft(for: item, key: key, connection: connection)
+        case .fanartWikidata:
+            return try await buildFanartWikidataDraft(for: item, key: key)
         case .unsupported:
             throw MetadataRefreshError.unsupportedSource
         }
@@ -61,6 +73,7 @@ public actor MetadataRefreshCoordinator {
         case embyLike
         case plexSeries
         case plexMovie
+        case fanartWikidata
         case unsupported
     }
 
@@ -74,8 +87,10 @@ public actor MetadataRefreshCoordinator {
                 return .embyLike
             case .plex:
                 return item.mediaType == .tvShow || item.fileURL.host == "plex-series" ? .plexSeries : .plexMovie
+            case .iptv:
+                return .unsupported
             default:
-                break
+                return item.isInLibrary ? .fanartWikidata : .unsupported
             }
         }
 
@@ -90,6 +105,10 @@ public actor MetadataRefreshCoordinator {
             }
             if isPlexStreamItem(item) {
                 return .plexMovie
+            }
+            if item.isInLibrary && item.sourceConnectionId != nil && !item.isLiveStream &&
+                (PlaybackURLResolver.isPlaceholder(item.fileURL) || item.fileURL.isFileURL) {
+                return .fanartWikidata
             }
             return .unsupported
         }
@@ -267,6 +286,33 @@ public actor MetadataRefreshCoordinator {
         )
     }
 
+    private func buildFanartWikidataDraft(for item: MediaItem, key: MetadataCacheKey) async throws -> MetadataCacheRecord {
+        let isTV = item.mediaType == .tvShow || item.mediaType == .tvEpisode
+        let target = LibraryMetadataTarget(
+            title: isTV ? (item.showTitle ?? item.title) : item.title,
+            year: item.year,
+            isTV: isTV,
+            tmdbID: item.tmdbID,
+            cacheKey: key,
+            fallbackPosterURL: item.posterURL,
+            fallbackBackdropURL: item.backdropURL
+        )
+        switch try await LibraryMetadataEnricher.shared.buildOutcome(for: target) {
+        case .found(let record):
+            return record
+        case .notFound:
+            do {
+                try await cache.markNotFound(for: key)
+            } catch {
+                VanmoLogger.metadata.error("[MetadataFlow] markNotFoundFailed title=\(target.title, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            }
+            VanmoLogger.metadata.info("[MetadataFlow] markNotFound title=\(target.title, privacy: .public) source=detailRefresh")
+            throw MetadataRefreshError.notFound
+        case .failed(let error):
+            throw error
+        }
+    }
+
     private func makeCastMembers(from names: [String]) -> [CachedCastMember] {
         names.map { name in
             CachedCastMember(
@@ -283,6 +329,7 @@ public actor MetadataRefreshCoordinator {
 public enum MetadataRefreshError: LocalizedError {
     case missingServerId
     case unsupportedSource
+    case notFound
 
     public var errorDescription: String? {
         switch self {
@@ -290,6 +337,8 @@ public enum MetadataRefreshError: LocalizedError {
             return "无法刷新：缺少服务器媒体 ID"
         case .unsupportedSource:
             return "此来源不支持元数据刷新，请使用媒体服务器中的条目"
+        case .notFound:
+            return "未在 Wikidata 或 Fanart.tv 中找到匹配的元数据"
         }
     }
 }

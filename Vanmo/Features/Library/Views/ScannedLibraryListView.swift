@@ -202,7 +202,7 @@ struct ScannedLibraryListView: View {
                 sortBy: [SortDescriptor(\.addedAt, order: .reverse)]
             )
             let items = try modelContext.fetch(descriptor)
-                .filter { $0.sourceConnectionId == connection.id }
+                .filter { $0.sourceConnectionId == connection.id && $0.isInLibrary }
 
             movies = items.filter { $0.mediaType == .movie }
             shows = ScannedShowGrouping.summaries(from: items)

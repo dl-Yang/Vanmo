@@ -93,10 +93,17 @@ public final class BaiduNetdiskService: RemoteFileService {
         }
 
         // 开放平台 dlink 是整文件下载地址（约 8 小时有效，可能 302），不是可 seek 的原片流。
-        let separator = dlink.contains("?") ? "&" : "?"
-        guard let url = URL(string: "\(dlink)\(separator)access_token=\(accessToken)") else {
+        guard var components = URLComponents(string: dlink) else {
             throw NetworkError.invalidURL
         }
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "access_token" }
+        items.append(URLQueryItem(name: "access_token", value: accessToken))
+        components.queryItems = items
+        guard let url = components.url else {
+            throw NetworkError.invalidURL
+        }
+        VanmoLogger.network.info("[Baidu] resolved dlink host=\(url.host ?? "unknown", privacy: .public)")
         return url
     }
 

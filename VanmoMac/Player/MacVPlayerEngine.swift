@@ -136,6 +136,7 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
         headers: [String: String] = [:],
         startPosition: CMTime? = nil,
         isLiveStream: Bool = false,
+        disablePersistentConnection: Bool = false,
         preserveLoadingStateUntilPlay: Bool = false
     ) async throws {
         let playbackURL = url.isFileURL ? URL(fileURLWithPath: url.path, isDirectory: false) : url
@@ -150,7 +151,8 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             let network = Self.makeNetworkConfiguration(
                 url: playbackURL,
                 headers: headers,
-                isLiveStream: isLiveStream
+                isLiveStream: isLiveStream,
+                disablePersistentConnection: disablePersistentConnection
             )
             return try await instance.open(url: playbackURL, network: network)
         }
@@ -1397,10 +1399,13 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
     private static func makeNetworkConfiguration(
         url: URL,
         headers: [String: String],
-        isLiveStream: Bool
+        isLiveStream: Bool,
+        disablePersistentConnection: Bool = false
     ) -> NetworkConfiguration {
         let isPlaylist = PrefetchConfig.isPlaylist(url)
         let isLocalhostProxy = PrefetchConfig.isProxyURL(url)
+        let extracted = StreamingRequestHeaders.extractUserAgent(from: headers)
+        let usePersistent = !isLocalhostProxy && !disablePersistentConnection
         // 本地代理每个响应都是 Connection: close。长连接会在探测 seek 时撞上已关闭的套接字。
         let reconnect = ReconnectPolicy(
             isEnabled: true,
@@ -1408,9 +1413,10 @@ final class MacVPlayerEngine: NSObject, ObservableObject {
             maxDelaySeconds: isLocalhostProxy ? 1 : 4
         )
         return NetworkConfiguration(
-            headers: headers,
+            headers: extracted.headers,
+            userAgent: extracted.userAgent,
             timeoutSeconds: 15,
-            persistentConnection: !isLocalhostProxy,
+            persistentConnection: usePersistent,
             isSeekable: !isLiveStream,
             reconnect: reconnect,
             allowsAdaptivePlaylists: isPlaylist

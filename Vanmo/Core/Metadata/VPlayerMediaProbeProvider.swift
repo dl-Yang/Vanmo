@@ -26,9 +26,10 @@ final class VPlayerMediaProbeProvider: MediaProbeProviding, @unchecked Sendable 
         } else if playbackURL.isFileURL {
             info = try await VPlayer.probe(url: playbackURL, timeout: max(timeout, 1))
         } else {
-            let headers = await headerProvider?() ?? [:]
+            let extracted = StreamingRequestHeaders.extractUserAgent(from: await headerProvider?() ?? [:])
             let network = NetworkConfiguration(
-                headers: headers,
+                headers: extracted.headers,
+                userAgent: extracted.userAgent,
                 timeoutSeconds: max(timeout, 1),
                 allowsAdaptivePlaylists: PrefetchConfig.isPlaylist(playbackURL)
             )

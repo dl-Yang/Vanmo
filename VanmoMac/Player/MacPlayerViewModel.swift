@@ -1160,7 +1160,7 @@ final class MacPlayerViewModel: ObservableObject {
         try throwIfInactive()
         guard generation == mediaGeneration else { return }
 
-        let originalURL = await resolveCloudDriveStreamURLIfNeeded(resolvedURL)
+        let originalURL = try await resolveCloudDriveStreamURLIfNeeded(resolvedURL)
         try throwIfInactive()
         guard generation == mediaGeneration else { return }
 
@@ -1504,6 +1504,7 @@ final class MacPlayerViewModel: ObservableObject {
                     headers: headers,
                     startPosition: startPosition,
                     isLiveStream: item.isLiveStream,
+                    disablePersistentConnection: usesOfficialDownloadLink(),
                     preserveLoadingStateUntilPlay: true
                 )
             }
@@ -4225,7 +4226,7 @@ final class MacPlayerViewModel: ObservableObject {
         await PrefetchProxy.shared.unregister(token: registration.token)
     }
 
-    private func resolveCloudDriveStreamURLIfNeeded(_ url: URL) async -> URL {
+    private func resolveCloudDriveStreamURLIfNeeded(_ url: URL) async throws -> URL {
         guard PlaybackURLResolver.isPlaceholder(url),
               let connectionId = item.sourceConnectionId,
               let modelContext else { return url }
@@ -4234,7 +4235,7 @@ final class MacPlayerViewModel: ObservableObject {
             predicate: #Predicate { $0.id == connectionId }
         )
         guard let connection = try? modelContext.fetch(descriptor).first else {
-            return url
+            throw MacPlayerPlaybackError.fileNotAccessible(L10n.tr("找不到对应的连接配置"))
         }
 
         let service = RemoteServiceFactory.create(for: connection.type)
@@ -4244,8 +4245,8 @@ final class MacPlayerViewModel: ObservableObject {
             defer { Task { await service.disconnect() } }
             return try await PlaybackURLResolver.resolvePlaybackURL(item: item, service: service)
         } catch {
-            VanmoLogger.player.error("[MacPlayerVM] 重新解析 \(connection.type.displayName) 播放地址失败，回退到缓存 URL: \(error.localizedDescription)")
-            return url
+            VanmoLogger.player.error("[MacPlayerVM] 重新解析 \(connection.type.displayName) 播放地址失败: \(error.localizedDescription)")
+            throw MacPlayerPlaybackError.fileNotAccessible(error.localizedDescription)
         }
     }
 
