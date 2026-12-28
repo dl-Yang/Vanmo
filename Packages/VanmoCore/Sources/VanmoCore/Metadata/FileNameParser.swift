@@ -169,7 +169,7 @@ public enum FileNameParser {
             .replacingOccurrences(of: " - ", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        while title.hasSuffix("-") || title.hasSuffix(" ") {
+        while title.hasSuffix("-") || title.hasSuffix(" ") || title.hasSuffix("(") || title.hasSuffix("（") {
             title = String(title.dropLast()).trimmingCharacters(in: .whitespaces)
         }
 

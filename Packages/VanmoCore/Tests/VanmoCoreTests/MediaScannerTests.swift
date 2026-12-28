@@ -8,6 +8,16 @@ final class FileNameParserTests: XCTestCase {
         XCTAssertEqual(parsed.title, "Inception")
         XCTAssertEqual(parsed.year, 2010)
         XCTAssertFalse(parsed.isTV)
+
+        let paren = FileNameParser.parse("Movie (2019).mkv")
+        XCTAssertEqual(paren.title, "Movie")
+        XCTAssertEqual(paren.year, 2019)
+        XCTAssertFalse(paren.isTV)
+
+        let fullWidth = FileNameParser.parse("盗梦空间（2010）.mp4")
+        XCTAssertEqual(fullWidth.title, "盗梦空间")
+        XCTAssertEqual(fullWidth.year, 2010)
+        XCTAssertFalse(fullWidth.isTV)
     }
 
     func testParsesStandardEpisode() {
@@ -66,10 +76,58 @@ final class DirectorySemanticsTests: XCTestCase {
     }
 
     func testTVSeasonFolderSemantics() {
-        let semantics = DirectorySemanticsParser.parse(directoryPath: "/TV/Breaking Bad/Season 01")
+        let semantics = DirectorySemanticsParser.parse(directoryPath: "/TV/Breaking Bad (2008)/Season 01")
         XCTAssertEqual(semantics?.kind, .tvSeason)
         XCTAssertEqual(semantics?.showTitle, "Breaking Bad")
+        XCTAssertEqual(semantics?.year, 2008)
         XCTAssertEqual(semantics?.season, 1)
+
+        let rootShow = DirectorySemanticsParser.parse(directoryPath: "/TV/有钱男与贫穷女（2012）")
+        XCTAssertEqual(rootShow?.kind, .tvShowRoot)
+        XCTAssertEqual(rootShow?.showTitle, "有钱男与贫穷女")
+        XCTAssertEqual(rootShow?.year, 2012)
+    }
+
+    func testSeasonFolderVariantsAndStrictTVShowParsing() {
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "Season 01"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "Season_2"), 2)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "S01"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "s1"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "Series 3"), 3)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "Season 00"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "Specials"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "SP"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "特别篇"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "番外篇"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第一季"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第十季"), 10)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第十二季"), 12)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第零季"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第1季"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "01"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "1"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "00"), 0)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "第2期"), 2)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "1期"), 1)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "シーズン2"), 2)
+        XCTAssertEqual(DirectorySemanticsParser.parseSeasonNumber(from: "시즌 1"), 1)
+        XCTAssertNil(DirectorySemanticsParser.parseSeasonNumber(from: "2024"))
+        XCTAssertNil(DirectorySemanticsParser.parseSeasonNumber(from: "100"))
+        XCTAssertNil(DirectorySemanticsParser.parseSeasonNumber(from: "Movies"))
+
+        let strict = DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: "/有钱男与贫穷女（2012）/第一季")
+        XCTAssertEqual(strict?.showTitle, "有钱男与贫穷女")
+        XCTAssertEqual(strict?.year, 2012)
+        XCTAssertEqual(strict?.season, 1)
+        XCTAssertEqual(strict?.showDirectoryPath, "/有钱男与贫穷女（2012）")
+
+        XCTAssertNil(DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: "/Season 01"))
+        XCTAssertNil(DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: "/TV/Season 01"))
+        XCTAssertNil(DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: "/TV/Show/Season 01/01"))
+
+        let mixedParens = DirectorySemanticsParser.parseTitleYear(from: "Foo (2019）")
+        XCTAssertEqual(mixedParens.0, "Foo (2019）")
+        XCTAssertNil(mixedParens.1)
     }
 }
 
@@ -413,6 +471,107 @@ final class MediaScannerTests: XCTestCase {
         XCTAssertEqual(result.insertedItems.count, 1)
         XCTAssertEqual(service.streamURLCallCount, 0)
         XCTAssertTrue(PlaybackURLResolver.isPlaceholder(result.insertedItems[0].fileURL))
+    }
+
+    func testShallowRootProbesSeasonSubfoldersAndIdentifiesStrictTVEpisodes() async throws {
+        let connectionId = UUID()
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let service = MockRemoteFileService(filesByDirectory: [
+            "/": [
+                RemoteFile(name: "有钱男与贫穷女 (2012)", path: "/有钱男与贫穷女 (2012)", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+                RemoteFile(name: "Inception (2010)", path: "/Inception (2010)", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+                RemoteFile(name: "TV", path: "/TV", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+                mockVideo(path: "/咒术回战第01集.mkv", name: "咒术回战第01集.mkv", size: 500, modified: modified),
+            ],
+            "/有钱男与贫穷女 (2012)": [
+                RemoteFile(name: "Season 01", path: "/有钱男与贫穷女 (2012)/Season 01", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+                RemoteFile(name: "Season 00", path: "/有钱男与贫穷女 (2012)/Season 00", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+                RemoteFile(name: "ExtrasFolder", path: "/有钱男与贫穷女 (2012)/ExtrasFolder", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+            ],
+            "/有钱男与贫穷女 (2012)/Season 01": [
+                mockVideo(path: "/有钱男与贫穷女 (2012)/Season 01/b.mp4", name: "b.mp4", size: 200, modified: modified),
+                mockVideo(path: "/有钱男与贫穷女 (2012)/Season 01/a.mkv", name: "a.mkv", size: 200, modified: modified),
+                mockVideo(path: "/有钱男与贫穷女 (2012)/Season 01/sample.mkv", name: "sample.mkv", size: 20, modified: modified),
+                RemoteFile(name: "nested", path: "/有钱男与贫穷女 (2012)/Season 01/nested", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+            ],
+            "/有钱男与贫穷女 (2012)/Season 01/nested": [
+                mockVideo(path: "/有钱男与贫穷女 (2012)/Season 01/nested/too-deep.mkv", name: "too-deep.mkv", size: 100, modified: modified),
+            ],
+            "/有钱男与贫穷女 (2012)/Season 00": [
+                mockVideo(path: "/有钱男与贫穷女 (2012)/Season 00/sp.mkv", name: "sp.mkv", size: 150, modified: modified),
+            ],
+            "/有钱男与贫穷女 (2012)/ExtrasFolder": [
+                mockVideo(path: "/有钱男与贫穷女 (2012)/ExtrasFolder/not-season.mkv", name: "not-season.mkv", size: 100, modified: modified),
+            ],
+            "/Inception (2010)": [
+                mockVideo(path: "/Inception (2010)/random-name.mkv", name: "random-name.mkv", size: 900, modified: modified),
+            ],
+            "/TV": [
+                RemoteFile(name: "Season 01", path: "/TV/Season 01", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+            ],
+            "/TV/Season 01": [
+                mockVideo(path: "/TV/Season 01/ignored.mkv", name: "ignored.mkv", size: 100, modified: modified),
+            ],
+        ])
+
+        let scanner = MediaScanner(modelContainer: container)
+        let result = try await scanner.scanRemoteDirectory(
+            service: service,
+            path: "/",
+            connectionId: connectionId,
+            in: context,
+            options: .forInitialShallowRoot(connectionType: .smb)
+        )
+
+        XCTAssertEqual(result.status, .completed)
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        let episodes = items.filter { $0.mediaType == .tvEpisode }.sorted(by: ScannedShowGrouping.episodeSortPredicate)
+        let movies = items.filter { $0.mediaType == .movie }
+
+        XCTAssertEqual(episodes.count, 3)
+        XCTAssertEqual(episodes.map(\.seasonNumber), [0, 1, 1])
+        XCTAssertEqual(episodes.map(\.episodeNumber), [1, 1, 2])
+        XCTAssertEqual(episodes.map(\.originalFileName), ["sp.mkv", "a.mkv", "b.mp4"])
+        XCTAssertTrue(episodes.allSatisfy { $0.showTitle == "有钱男与贫穷女" && $0.year == 2012 })
+        XCTAssertEqual(ScannedShowGrouping.summaries(from: items).count, 1)
+
+        XCTAssertEqual(movies.count, 2)
+        XCTAssertTrue(movies.contains { $0.originalFileName == "咒术回战第01集.mkv" })
+        XCTAssertTrue(movies.contains { $0.originalFileName == "random-name.mkv" })
+        XCTAssertFalse(items.contains { $0.originalFileName == "too-deep.mkv" })
+        XCTAssertFalse(items.contains { $0.originalFileName == "not-season.mkv" })
+        XCTAssertFalse(items.contains { $0.originalFileName == "ignored.mkv" })
+    }
+
+    func testShallowRootDoesNotProbeNestedSeasonInsideSeasonFolder() async throws {
+        let connectionId = UUID()
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let service = MockRemoteFileService(filesByDirectory: [
+            "/TV/Show": [
+                RemoteFile(name: "Season 01", path: "/TV/Show/Season 01", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+            ],
+            "/TV/Show/Season 01": [
+                mockVideo(path: "/TV/Show/Season 01/ep1.mkv", name: "ep1.mkv", size: 200, modified: modified),
+                RemoteFile(name: "01", path: "/TV/Show/Season 01/01", size: 0, isDirectory: true, modifiedDate: nil, type: .directory),
+            ],
+            "/TV/Show/Season 01/01": [
+                mockVideo(path: "/TV/Show/Season 01/01/nested.mkv", name: "nested.mkv", size: 100, modified: modified),
+            ],
+        ])
+
+        let scanner = MediaScanner(modelContainer: container)
+        _ = try await scanner.scanRemoteDirectory(
+            service: service,
+            path: "/TV/Show",
+            connectionId: connectionId,
+            in: context,
+            options: .forInitialShallowRoot(connectionType: .smb)
+        )
+
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.originalFileName, "ep1.mkv")
+        XCTAssertEqual(items.first?.showTitle, "Show")
     }
 
     func testRemoteFileChangedDetectsContentVersion() {

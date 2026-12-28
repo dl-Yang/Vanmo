@@ -35,6 +35,7 @@
 		1FD4C7990399D6FDC6398DAB /* plex.png in Resources */ = {isa = PBXBuildFile; fileRef = 58B4B29A68276E4D731CAB87 /* plex.png */; };
 		2085FE59C948EB8401962BB3 /* LoadingIndicatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B93DD4CC4AACCD7945E2FA3F /* LoadingIndicatorView.swift */; };
 		21156474DADE809BFC7E4AF3 /* EmptyStateView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86D3F3AD3CCD5F63E8C40925 /* EmptyStateView.swift */; };
+		22CFD2DFBD2B09C8DC970B1F /* ManualLibrarySyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE11BDC315F9E9BF3F4757EF /* ManualLibrarySyncSheet.swift */; };
 		25D8FD991949077AE1C99852 /* MacMediaDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 525103842B302272BB888AAD /* MacMediaDetailView.swift */; };
 		27928118BA7A206976EDEFD3 /* VPlayerSubtitleOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC724931714EC66E56DF3CED /* VPlayerSubtitleOverlay.swift */; };
 		286D8E50576F55EF250F15FA /* yandexDisk.png in Resources */ = {isa = PBXBuildFile; fileRef = C89DCC7A230E360B69645C74 /* yandexDisk.png */; };
@@ -194,6 +195,7 @@
 		EB215A56D1547DDFADF6C4C4 /* iptv.png in Resources */ = {isa = PBXBuildFile; fileRef = 6D6524ADADB8CC750BE7000A /* iptv.png */; };
 		EB758A74342A89D52B40C26B /* loadingSpinner.json in Resources */ = {isa = PBXBuildFile; fileRef = 1FFCF33F1D900A4B2797C123 /* loadingSpinner.json */; };
 		EBE3CFC47BAB98876DCD20FA /* ConnectionProviderIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7553292EBCA6B2F858ABC102 /* ConnectionProviderIcon.swift */; };
+		EDDE4AD49F73E04D77924C8C /* MacManualLibrarySyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38EDB27E079D45E7AA9ADEE3 /* MacManualLibrarySyncSheet.swift */; };
 		EEE94A8BC9E412841A4FA59F /* SubtitleOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3B7332CE86F10F0D7D0A3A4 /* SubtitleOverlayView.swift */; };
 		EF67AFEA69D6D34EF1AC1A4E /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6B3D0B1F917828F998055F1 /* LibraryView.swift */; };
 		F031D0424EB370CEC07AA037 /* MacScannedLibraryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39710C411B7AC5591ECDE045 /* MacScannedLibraryListView.swift */; };
@@ -271,6 +273,7 @@
 		2ED5FA5F309C5FEE69C998B0 /* Vanmo.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Vanmo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		2F0583048E7F8AAC51FA8D37 /* MacScannedShowDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScannedShowDetailView.swift; sourceTree = "<group>"; };
 		38C765C23D38D32911EEDECB /* ScanSyncBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanSyncBanner.swift; sourceTree = "<group>"; };
+		38EDB27E079D45E7AA9ADEE3 /* MacManualLibrarySyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacManualLibrarySyncSheet.swift; sourceTree = "<group>"; };
 		39710C411B7AC5591ECDE045 /* MacScannedLibraryListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScannedLibraryListView.swift; sourceTree = "<group>"; };
 		3A076FE8593DEDD875F5BAA8 /* MacHeaderToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHeaderToolbar.swift; sourceTree = "<group>"; };
 		3A454A9044934D3D6466A4AC /* alist.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = alist.png; sourceTree = "<group>"; };
@@ -374,6 +377,7 @@
 		B93DD4CC4AACCD7945E2FA3F /* LoadingIndicatorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoadingIndicatorView.swift; sourceTree = "<group>"; };
 		BB8D04491E43FFAB67798BFC /* MacLibraryHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacLibraryHomeView.swift; sourceTree = "<group>"; };
 		BD0AB0B38D14263D2046ED37 /* YandexLoginAuthenticator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = YandexLoginAuthenticator.swift; sourceTree = "<group>"; };
+		BE11BDC315F9E9BF3F4757EF /* ManualLibrarySyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManualLibrarySyncSheet.swift; sourceTree = "<group>"; };
 		BE379EC1C792DAB020AA6723 /* oneDrive.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = oneDrive.png; sourceTree = "<group>"; };
 		BEC3480B949E6965C136DCA2 /* MediaDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaDetailView.swift; sourceTree = "<group>"; };
 		C64BB62C8F69AE1F342C8CE4 /* mega.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = mega.png; sourceTree = "<group>"; };
@@ -617,6 +621,7 @@
 				C9AEA12D55448D2043E54EEB /* AddConnectionView.swift */,
 				237FCC0D25C4262103CAEA13 /* BrowserView.swift */,
 				806ACA84E582C4C81E6687B9 /* DirectLinkView.swift */,
+				BE11BDC315F9E9BF3F4757EF /* ManualLibrarySyncSheet.swift */,
 				9423B5C1BB4C147B450C942E /* PlexSignInView.swift */,
 				38C765C23D38D32911EEDECB /* ScanSyncBanner.swift */,
 			);
@@ -685,6 +690,7 @@
 				1DF1A09D60750AB882EC5DF1 /* MacAddConnectionView.swift */,
 				CEB926F219094145468942FF /* MacConnectionsBrowseView.swift */,
 				AAC6D54ACF803F1819DE6FE6 /* MacDirectLinkView.swift */,
+				38EDB27E079D45E7AA9ADEE3 /* MacManualLibrarySyncSheet.swift */,
 				C9683B000C6C3857A82C211F /* MacPlexSignInView.swift */,
 				7B45846B6B09E717C245CFD9 /* MacScanSyncBanner.swift */,
 			);
@@ -1377,6 +1383,7 @@
 				8D9C9004B8D751E5EF431C58 /* MacLibrarySyncToast.swift in Sources */,
 				7FDE68FC8A739610ECD802FB /* MacLibraryViewModel.swift in Sources */,
 				0213C6C69486769089AC3A21 /* MacLocalFilePlayback.swift in Sources */,
+				EDDE4AD49F73E04D77924C8C /* MacManualLibrarySyncSheet.swift in Sources */,
 				836FC57CC4B95F0D6B562F48 /* MacMediaCards.swift in Sources */,
 				30959071F71C0B440438117B /* MacMediaDetailStore.swift in Sources */,
 				25D8FD991949077AE1C99852 /* MacMediaDetailView.swift in Sources */,
@@ -1463,6 +1470,7 @@
 				FF84C30ADC33D47677635F7B /* LibraryViewModel.swift in Sources */,
 				2085FE59C948EB8401962BB3 /* LoadingIndicatorView.swift in Sources */,
 				40B23352EAEA2801537E0094 /* LoadingView.swift in Sources */,
+				22CFD2DFBD2B09C8DC970B1F /* ManualLibrarySyncSheet.swift in Sources */,
 				96980FF8C625A4CA15A5C525 /* MediaDetailView.swift in Sources */,
 				C0B026066326C5E594DF0C93 /* MediaListRow.swift in Sources */,
 				C13744D4912C5B8AE9639D8E /* MediaTitleLogoView.swift in Sources */,

@@ -17,6 +17,13 @@ struct FolderBookmarkNavigationRequest: Identifiable, Equatable {
     let title: String
 }
 
+struct ManualSyncSessionRequest: Identifiable {
+    let id = UUID()
+    let connection: SavedConnection
+    let initialPath: String
+    let isFirstSync: Bool
+}
+
 @MainActor
 final class ConnectionsViewModel: ObservableObject {
     @Published private(set) var savedConnections: [SavedConnection] = []
@@ -46,6 +53,8 @@ final class ConnectionsViewModel: ObservableObject {
     @Published var showError = false
     @Published var errorMessage = ""
     @Published var pendingMissingCredentialConnection: SavedConnection?
+    @Published var activeManualSyncRequest: ManualSyncSessionRequest?
+    private var pendingFirstSyncRequest: ManualSyncSessionRequest?
     @Published private(set) var scanCoordinator = ScanCoordinator()
     @Published var scanToastMessage: String?
 
@@ -441,7 +450,13 @@ final class ConnectionsViewModel: ObservableObject {
                     scanPath: scanPath,
                     isPartialScan: isPartialScan,
                     hasLocalMediaItems: hasLocalMediaItems
-                ) ?? .shallowRoot
+                )
+                guard let scope else {
+                    isLoading = false
+                    librarySyncMessage = nil
+                    if !isLocal { await service.disconnect() }
+                    return true
+                }
                 LibraryScanDebugLog.scan("scope=\(scope.debugName) platform=ios")
                 isLoading = false
 
@@ -1576,6 +1591,55 @@ final class ConnectionsViewModel: ObservableObject {
             showError = true
             return false
         }
+    }
+
+    func presentManualSync(
+        for connection: SavedConnection,
+        initialPath: String? = nil,
+        isFirstSync: Bool = false
+    ) {
+        guard connection.type.requiresManualDirectorySync else { return }
+        let request = ManualSyncSessionRequest(
+            connection: connection,
+            initialPath: initialPath ?? connection.browserRootPath,
+            isFirstSync: isFirstSync
+        )
+        if isFirstSync && showAddConnection {
+            pendingFirstSyncRequest = request
+        } else {
+            activeManualSyncRequest = request
+        }
+    }
+
+    func consumePendingFirstSync() {
+        guard let pending = pendingFirstSyncRequest else { return }
+        pendingFirstSyncRequest = nil
+        guard savedConnections.contains(where: { $0.id == pending.connection.id }) else { return }
+        activeManualSyncRequest = pending
+    }
+
+    func openManualSyncService(for connection: SavedConnection) async throws -> RemoteFileService {
+        if connection.type == .localFolder {
+            if let cached = activeLocalServices[connection.id] {
+                return cached
+            }
+            let local = LocalFolderService()
+            try await local.connect(config: ConnectionConfig(from: connection))
+            activeLocalServices[connection.id] = local
+            return local
+        }
+        let password = try? KeychainManager.shared.loadString(for: "conn_\(connection.id)")
+        let remote = RemoteServiceFactory.create(for: connection.type)
+        try await remote.connect(config: ConnectionConfig(from: connection, password: password))
+        return remote
+    }
+
+    func completeManualSync(connection: SavedConnection, message: String) {
+        connection.lastSyncedAt = Date()
+        try? modelContext?.save()
+        scanToastMessage = message
+        librarySyncCompletionID += 1
+        refreshLibraryStates()
     }
 
     private func enqueueMissingPostersIfNeeded(

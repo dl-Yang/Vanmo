@@ -65,7 +65,10 @@ public final class WikidataClient: Sendable {
     private static let apiEndpoint = URL(string: "https://www.wikidata.org/w/api.php")!
     private static let userAgent = "Vanmo/1.0 (media-metadata-client)"
     private static let maxCastCount = 12
-    private static let maxTypeValidationCandidates = 6
+    private static let maxTypeValidationCandidates = 12
+    private static let maxValidationCandidatesPerLanguage = 4
+    private static let wikipediaTimeoutSeconds: TimeInterval = 8
+    private static let qidRegex = try? NSRegularExpression(pattern: #"^Q\d+$"#)
     static let movieInstanceQIDs: Set<String> = [
         "Q11424",    // film
         "Q24869",    // feature film
@@ -115,26 +118,67 @@ public final class WikidataClient: Sendable {
         title: String,
         year: Int?,
         isTV: Bool,
-        preferredLanguages: [String] = ["zh-hans", "zh-cn", "zh-sg", "zh", "en"]
+        tmdbID: Int? = nil,
+        imdbID: String? = nil,
+        preferredLanguages: [String] = ["zh-hans", "zh-cn", "zh-sg", "zh", "en"],
+        allowWikipediaFallback: Bool = true
     ) async throws -> WikidataMediaMetadata? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        let (cleanTitle, extractedYear) = Self.stripTrailingYear(from: trimmed)
+        let effectiveYear = year ?? extractedYear
 
-        guard let qid = try await searchEntityQID(
-            title: trimmed,
-            year: year,
-            isTV: isTV,
-            searchLanguages: ["zh", "en"]
-        ) else {
-            VanmoLogger.metadata.info("[MetadataFlow][Wikidata] no match title=\(trimmed, privacy: .public) year=\(year.map(String.init) ?? "nil", privacy: .public) isTV=\(isTV, privacy: .public)")
-            return nil
+        if tmdbID == nil, imdbID == nil, Self.isQID(cleanTitle) {
+            return try await fetchEntityMetadata(
+                qid: cleanTitle,
+                isTV: isTV,
+                preferredLanguages: preferredLanguages
+            )
         }
 
-        return try await fetchEntityMetadata(
-            qid: qid,
+        if let qid = try await lookupQIDByExternalID(tmdbID: tmdbID, imdbID: imdbID, isTV: isTV) {
+            return try await fetchEntityMetadata(
+                qid: qid,
+                isTV: isTV,
+                preferredLanguages: preferredLanguages
+            )
+        }
+        try Task.checkCancellation()
+
+        guard !cleanTitle.isEmpty else { return nil }
+
+        let searchLanguages = Self.orderedSearchLanguages(for: cleanTitle)
+        var checkedQIDs = Set<String>()
+        if let qid = try await searchEntityQID(
+            title: cleanTitle,
+            year: effectiveYear,
             isTV: isTV,
-            preferredLanguages: preferredLanguages
-        )
+            searchLanguages: searchLanguages,
+            checkedQIDs: &checkedQIDs
+        ) {
+            return try await fetchEntityMetadata(
+                qid: qid,
+                isTV: isTV,
+                preferredLanguages: preferredLanguages
+            )
+        }
+
+        if allowWikipediaFallback,
+           let wikiQID = try await searchWikipediaFallbackQID(
+               title: cleanTitle,
+               year: effectiveYear,
+               isTV: isTV,
+               checkedQIDs: &checkedQIDs
+           ) {
+            return try await fetchEntityMetadata(
+                qid: wikiQID,
+                isTV: isTV,
+                preferredLanguages: preferredLanguages
+            )
+        }
+        try Task.checkCancellation()
+
+        VanmoLogger.metadata.info("[MetadataFlow][Wikidata] no match title=\(cleanTitle, privacy: .public) year=\(effectiveYear.map(String.init) ?? "nil", privacy: .public) isTV=\(isTV, privacy: .public)")
+        return nil
     }
 
     func searchEntityQID(
@@ -143,11 +187,26 @@ public final class WikidataClient: Sendable {
         isTV: Bool,
         searchLanguages: [String]
     ) async throws -> String? {
-        var candidates: [WikidataSearchResult] = []
         var checkedQIDs = Set<String>()
-        let orderedLanguages = searchLanguages.contains("zh")
-            ? ["zh"] + searchLanguages.filter { $0 != "zh" }
-            : searchLanguages
+        return try await searchEntityQID(
+            title: title,
+            year: year,
+            isTV: isTV,
+            searchLanguages: searchLanguages,
+            checkedQIDs: &checkedQIDs
+        )
+    }
+
+    private func searchEntityQID(
+        title: String,
+        year: Int?,
+        isTV: Bool,
+        searchLanguages: [String],
+        checkedQIDs: inout Set<String>
+    ) async throws -> String? {
+        var candidates: [WikidataSearchResult] = []
+        var fallbackQIDs = FallbackQIDs()
+        let orderedLanguages = searchLanguages.isEmpty ? ["zh", "en", "ja", "ko"] : searchLanguages
 
         for language in orderedLanguages {
             guard checkedQIDs.count < Self.maxTypeValidationCandidates else { break }
@@ -169,8 +228,11 @@ public final class WikidataClient: Sendable {
 
             if let accepted = try await firstMatchingQID(
                 in: ranked.filter { $0.score >= 9 },
+                year: year,
                 isTV: isTV,
-                checkedQIDs: &checkedQIDs
+                maxChecksThisBatch: Self.maxValidationCandidatesPerLanguage,
+                checkedQIDs: &checkedQIDs,
+                fallbackQIDs: &fallbackQIDs
             ) {
                 return accepted
             }
@@ -179,32 +241,235 @@ public final class WikidataClient: Sendable {
         let ranked = Self.rankedSearchCandidates(candidates, queryTitle: title, year: year, isTV: isTV)
         if let accepted = try await firstMatchingQID(
             in: ranked,
+            year: year,
             isTV: isTV,
-            checkedQIDs: &checkedQIDs
+            maxChecksThisBatch: Self.maxTypeValidationCandidates,
+            checkedQIDs: &checkedQIDs,
+            fallbackQIDs: &fallbackQIDs
         ) {
             return accepted
+        }
+
+        if let bestFallback = fallbackQIDs.best {
+            VanmoLogger.metadata.info("[MetadataFlow][Wikidata] searchDone title=\(title, privacy: .public) selectedFallbackQID=\(bestFallback, privacy: .public)")
+            return bestFallback
         }
 
         VanmoLogger.metadata.info("[MetadataFlow][Wikidata] searchDone title=\(title, privacy: .public) candidates=\(candidates.count, privacy: .public) selectedQID=none")
         return nil
     }
 
+    private struct FallbackQIDs {
+        var unknownYear: String?
+        var nearYear: String?
+
+        var best: String? { unknownYear ?? nearYear }
+
+        mutating func record(_ result: CandidateValidationResult, qid: String) {
+            switch result {
+            case .unknownYear:
+                if unknownYear == nil { unknownYear = qid }
+            case .nearYear:
+                if nearYear == nil { nearYear = qid }
+            case .exactYear, .rejected:
+                break
+            }
+        }
+    }
+
     private func firstMatchingQID(
         in ranked: [(result: WikidataSearchResult, score: Int)],
+        year: Int?,
+        isTV: Bool,
+        maxChecksThisBatch: Int,
+        checkedQIDs: inout Set<String>,
+        fallbackQIDs: inout FallbackQIDs
+    ) async throws -> String? {
+        var checksInBatch = 0
+        for candidate in ranked
+        where checkedQIDs.count < Self.maxTypeValidationCandidates && checksInBatch < maxChecksThisBatch {
+            try Task.checkCancellation()
+            guard checkedQIDs.insert(candidate.result.id).inserted else { continue }
+            checksInBatch += 1
+            let validation = try await validateCandidate(
+                qid: candidate.result.id,
+                requestedYear: year,
+                isTV: isTV
+            )
+            switch validation {
+            case .exactYear:
+                VanmoLogger.metadata.info("[MetadataFlow][Wikidata] candidateAccepted qid=\(candidate.result.id, privacy: .public) isTV=\(isTV, privacy: .public) score=\(candidate.score, privacy: .public)")
+                return candidate.result.id
+            case .unknownYear, .nearYear:
+                fallbackQIDs.record(validation, qid: candidate.result.id)
+                VanmoLogger.metadata.info("[MetadataFlow][Wikidata] candidateFallback qid=\(candidate.result.id, privacy: .public) isTV=\(isTV, privacy: .public) score=\(candidate.score, privacy: .public)")
+            case .rejected:
+                VanmoLogger.metadata.info("[MetadataFlow][Wikidata] candidateRejected qid=\(candidate.result.id, privacy: .public) isTV=\(isTV, privacy: .public) score=\(candidate.score, privacy: .public)")
+            }
+        }
+        return nil
+    }
+
+    private enum CandidateValidationResult {
+        case exactYear
+        case unknownYear
+        case nearYear
+        case rejected
+    }
+
+    private func validateCandidate(
+        qid: String,
+        requestedYear: Int?,
+        isTV: Bool,
+        requiredTitleMatch: String? = nil,
+        wikipediaPageTitle: String? = nil
+    ) async throws -> CandidateValidationResult {
+        let props = requiredTitleMatch == nil ? "claims" : "labels|aliases|claims"
+        let entity = try await fetchEntities(ids: [qid], props: props, languages: [])[qid]
+        let instanceQIDs = Self.entityIDClaims("P31", in: entity?.claims, limit: 12)
+        guard Self.matchesExpectedInstanceQIDs(instanceQIDs, isTV: isTV) else {
+            return .rejected
+        }
+        if let requiredTitleMatch,
+           !Self.entityMatchesQueryTitle(
+               queryTitle: requiredTitleMatch,
+               wikipediaPageTitle: wikipediaPageTitle,
+               entity: entity
+           ) {
+            return .rejected
+        }
+        guard let requestedYear else {
+            return .exactYear
+        }
+        guard let candidateYear = Self.extractYear(from: entity?.claims, isTV: isTV) else {
+            return .unknownYear
+        }
+        let delta = abs(candidateYear - requestedYear)
+        if delta == 0 {
+            return .exactYear
+        }
+        if delta == 1 {
+            return .nearYear
+        }
+        return .rejected
+    }
+
+    private func lookupQIDByExternalID(
+        tmdbID: Int?,
+        imdbID: String?,
+        isTV: Bool
+    ) async throws -> String? {
+        var statements: [String] = []
+        if let tmdbID {
+            let property = isTV ? "P4983" : "P4947"
+            statements.append("haswbstatement:\(property)=\(tmdbID)")
+        }
+        if let imdbID = imdbID?.trimmingCharacters(in: .whitespacesAndNewlines), !imdbID.isEmpty {
+            statements.append("haswbstatement:P345=\(imdbID)")
+        }
+        for statement in statements {
+            do {
+                try Task.checkCancellation()
+                let data = try await sendGET(queryItems: [
+                    URLQueryItem(name: "action", value: "query"),
+                    URLQueryItem(name: "list", value: "search"),
+                    URLQueryItem(name: "srsearch", value: statement),
+                    URLQueryItem(name: "srlimit", value: "5"),
+                    URLQueryItem(name: "format", value: "json"),
+                ])
+                let response = try JSONDecoder().decode(MediaWikiSearchResponse.self, from: data)
+                let qids = (response.query?.search ?? [])
+                    .map(\.title)
+                    .filter(Self.isQID)
+                for qid in qids {
+                    let result = try await validateCandidate(qid: qid, requestedYear: nil, isTV: isTV)
+                    if result == .exactYear {
+                        VanmoLogger.metadata.info("[MetadataFlow][Wikidata] externalIDHit stmt=\(statement, privacy: .public) qid=\(qid, privacy: .public)")
+                        return qid
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                VanmoLogger.metadata.info("[MetadataFlow][Wikidata] externalIDLookupError stmt=\(statement, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return nil
+    }
+
+    private func searchWikipediaFallbackQID(
+        title: String,
+        year: Int?,
         isTV: Bool,
         checkedQIDs: inout Set<String>
     ) async throws -> String? {
-        for candidate in ranked where checkedQIDs.count < Self.maxTypeValidationCandidates {
+        let editions = Self.wikipediaFallbackEditions(for: title)
+        var fallbackQIDs = FallbackQIDs()
+
+        for edition in editions {
             try Task.checkCancellation()
-            guard checkedQIDs.insert(candidate.result.id).inserted else { continue }
-            let instanceQIDs = try await fetchInstanceOfQIDs(for: candidate.result.id)
-            if Self.matchesExpectedInstanceQIDs(instanceQIDs, isTV: isTV) {
-                VanmoLogger.metadata.info("[MetadataFlow][Wikidata] candidateAccepted qid=\(candidate.result.id, privacy: .public) isTV=\(isTV, privacy: .public) score=\(candidate.score, privacy: .public) p31=\(instanceQIDs.joined(separator: ","), privacy: .public)")
-                return candidate.result.id
+            guard checkedQIDs.count < Self.maxTypeValidationCandidates else { break }
+            guard let endpoint = URL(string: "https://\(edition).wikipedia.org/w/api.php") else { continue }
+            var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false)
+            components?.queryItems = [
+                URLQueryItem(name: "action", value: "query"),
+                URLQueryItem(name: "generator", value: "search"),
+                URLQueryItem(name: "gsrsearch", value: title),
+                URLQueryItem(name: "gsrlimit", value: "5"),
+                URLQueryItem(name: "prop", value: "pageprops"),
+                URLQueryItem(name: "ppprop", value: "wikibase_item"),
+                URLQueryItem(name: "format", value: "json"),
+            ]
+            guard let url = components?.url else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = Self.wikipediaTimeoutSeconds
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            do {
+                let (data, response) = try await fetcher(request)
+                if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    VanmoLogger.metadata.info("[MetadataFlow][Wikipedia] httpError edition=\(edition, privacy: .public) status=\(http.statusCode, privacy: .public)")
+                    continue
+                }
+                let decoded = try JSONDecoder().decode(WikipediaGeneratorResponse.self, from: data)
+                let pages = (decoded.query?.pages.map { Array($0.values) } ?? []).sorted {
+                    ($0.index ?? Int.max) < ($1.index ?? Int.max)
+                }
+                for page in pages where checkedQIDs.count < Self.maxTypeValidationCandidates {
+                    guard let qid = page.pageprops?.wikibaseItem,
+                          Self.isQID(qid),
+                          checkedQIDs.insert(qid).inserted else {
+                        continue
+                    }
+                    let validation = try await validateCandidate(
+                        qid: qid,
+                        requestedYear: year,
+                        isTV: isTV,
+                        requiredTitleMatch: title,
+                        wikipediaPageTitle: page.title
+                    )
+                    switch validation {
+                    case .exactYear:
+                        VanmoLogger.metadata.info("[MetadataFlow][Wikipedia] fallbackHit edition=\(edition, privacy: .public) qid=\(qid, privacy: .public)")
+                        return qid
+                    case .unknownYear, .nearYear:
+                        fallbackQIDs.record(validation, qid: qid)
+                    case .rejected:
+                        continue
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                VanmoLogger.metadata.info("[MetadataFlow][Wikipedia] fallbackError edition=\(edition, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
             }
-            VanmoLogger.metadata.info("[MetadataFlow][Wikidata] candidateRejected qid=\(candidate.result.id, privacy: .public) isTV=\(isTV, privacy: .public) score=\(candidate.score, privacy: .public) p31=\(instanceQIDs.joined(separator: ","), privacy: .public)")
         }
-        return nil
+        return fallbackQIDs.best
     }
 
     func fetchEntityMetadata(
@@ -308,14 +573,17 @@ public final class WikidataClient: Sendable {
 
         for start in stride(from: 0, to: uniqueIDs.count, by: 45) {
             let chunk = Array(uniqueIDs[start..<min(start + 45, uniqueIDs.count)])
-            let data = try await sendGET(queryItems: [
+            var queryItems = [
                 URLQueryItem(name: "action", value: "wbgetentities"),
                 URLQueryItem(name: "ids", value: chunk.joined(separator: "|")),
                 URLQueryItem(name: "props", value: props),
-                URLQueryItem(name: "languages", value: langParam),
-                URLQueryItem(name: "languagefallback", value: "1"),
                 URLQueryItem(name: "format", value: "json"),
-            ])
+            ]
+            if !langParam.isEmpty {
+                queryItems.append(URLQueryItem(name: "languages", value: langParam))
+                queryItems.append(URLQueryItem(name: "languagefallback", value: "1"))
+            }
+            let data = try await sendGET(queryItems: queryItems)
             let response = try JSONDecoder().decode(WikidataEntitiesResponse.self, from: data)
             for (key, value) in response.entities ?? [:] {
                 result[key] = value
@@ -355,17 +623,6 @@ public final class WikidataClient: Sendable {
             }
         }
         return urls
-    }
-
-    private func fetchInstanceOfQIDs(for qid: String) async throws -> [String] {
-        let data = try await sendGET(queryItems: [
-            URLQueryItem(name: "action", value: "wbgetclaims"),
-            URLQueryItem(name: "entity", value: qid),
-            URLQueryItem(name: "property", value: "P31"),
-            URLQueryItem(name: "format", value: "json"),
-        ])
-        let response = try JSONDecoder().decode(WikidataClaimsResponse.self, from: data)
-        return Self.entityIDClaims("P31", in: response.claims, limit: 12)
     }
 
     private func fetchPortraitURL(for qid: String) async throws -> URL? {
@@ -551,6 +808,75 @@ public final class WikidataClient: Sendable {
 
     private static let traditionalToSimplifiedTransform = StringTransform("Traditional-Simplified")
 
+    static func stripTrailingYear(from title: String) -> (String, Int?) {
+        DirectorySemanticsParser.parseTitleYear(from: title)
+    }
+
+    static func entityMatchesQueryTitle(
+        queryTitle: String,
+        wikipediaPageTitle: String?,
+        entity: WikidataEntity?
+    ) -> Bool {
+        let target = normalizeForMatching(queryTitle)
+        guard !target.isEmpty else { return false }
+
+        var candidateTitles: [String] = []
+        if let wikipediaPageTitle {
+            candidateTitles.append(DirectorySemanticsParser.parseTitleYear(from: wikipediaPageTitle).0)
+        }
+        if let labels = entity?.labels?.values {
+            candidateTitles.append(contentsOf: labels.map(\.value))
+        }
+        if let aliasLists = entity?.aliases?.values {
+            for list in aliasLists {
+                candidateTitles.append(contentsOf: list.map(\.value))
+            }
+        }
+        let normalized = candidateTitles.map(normalizeForMatching).filter { !$0.isEmpty }
+        if normalized.contains(target) {
+            return true
+        }
+        if target.count >= 2,
+           normalized.contains(where: { $0.count >= 2 && ($0.contains(target) || target.contains($0)) }) {
+            return true
+        }
+        return false
+    }
+
+    static func isQID(_ text: String) -> Bool {
+        guard let regex = qidRegex else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    static func containsHangul(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0xAC00...0xD7AF).contains($0.value) || (0x1100...0x11FF).contains($0.value) }
+    }
+
+    static func containsKana(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) }
+    }
+
+    static func orderedSearchLanguages(for title: String) -> [String] {
+        if containsHangul(title) {
+            return ["ko", "zh", "en", "ja"]
+        }
+        if containsKana(title) {
+            return ["ja", "zh", "en", "ko"]
+        }
+        return ["zh", "en", "ja", "ko"]
+    }
+
+    static func wikipediaFallbackEditions(for title: String) -> [String] {
+        if containsHangul(title) {
+            return ["ko", "zh", "en", "ja"]
+        }
+        if containsKana(title) {
+            return ["ja", "zh", "en"]
+        }
+        return ["zh", "en", "ja"]
+    }
+
     static func normalizeForMatching(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -705,6 +1031,7 @@ struct WikidataEntity: Decodable {
     let id: String?
     let labels: [String: WikidataLangValue]?
     let descriptions: [String: WikidataLangValue]?
+    let aliases: [String: [WikidataLangValue]]?
     let claims: [String: [WikidataClaim]]?
 }
 
@@ -753,4 +1080,38 @@ struct WikidataEntityID: Decodable {
 
 struct WikidataTime: Decodable {
     let time: String?
+}
+
+struct MediaWikiSearchResponse: Decodable {
+    let query: MediaWikiSearchQuery?
+}
+
+struct MediaWikiSearchQuery: Decodable {
+    let search: [MediaWikiSearchItem]?
+}
+
+struct MediaWikiSearchItem: Decodable {
+    let title: String
+}
+
+struct WikipediaGeneratorResponse: Decodable {
+    let query: WikipediaGeneratorQuery?
+}
+
+struct WikipediaGeneratorQuery: Decodable {
+    let pages: [String: WikipediaPage]?
+}
+
+struct WikipediaPage: Decodable {
+    let index: Int?
+    let title: String?
+    let pageprops: WikipediaPageProps?
+}
+
+struct WikipediaPageProps: Decodable {
+    let wikibaseItem: String?
+
+    enum CodingKeys: String, CodingKey {
+        case wikibaseItem = "wikibase_item"
+    }
 }

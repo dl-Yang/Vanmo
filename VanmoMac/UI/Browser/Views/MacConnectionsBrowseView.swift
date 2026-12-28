@@ -111,7 +111,11 @@ struct MacConnectionsBrowseView: View {
                 }
 
                 Button {
-                    Task { await connectionsViewModel.scanCurrentDirectory() }
+                    if let conn = connectionsViewModel.selectedConnection, conn.type.requiresManualDirectorySync {
+                        connectionsViewModel.presentManualSync(for: conn, initialPath: connectionsViewModel.currentPath)
+                    } else {
+                        Task { await connectionsViewModel.scanCurrentDirectory() }
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image("MacSyncScan")
@@ -245,9 +249,13 @@ struct MacConnectionsBrowseView: View {
                 Label(L10n.tr("刷新"), systemImage: "arrow.clockwise")
             }
             Button {
-                Task { await connectionsViewModel.scanCurrentDirectory() }
+                if connection.type.requiresManualDirectorySync {
+                    connectionsViewModel.presentManualSync(for: connection, initialPath: connectionsViewModel.currentPath)
+                } else {
+                    Task { await connectionsViewModel.scanCurrentDirectory() }
+                }
             } label: {
-                Label(L10n.tr("同步当前目录"), systemImage: "square.and.arrow.down")
+                Label(L10n.tr("同步到媒体库"), systemImage: "square.and.arrow.down")
             }
             Button {
                 appState.presentEditConnection(connection)
@@ -584,9 +592,9 @@ struct MacConnectionsBrowseView: View {
             }
             if connection.type.requiresManualDirectorySync {
                 Button {
-                    Task { await connectionsViewModel.scanCurrentDirectory(forceFullScan: true) }
+                    connectionsViewModel.presentManualSync(for: connection, initialPath: connectionsViewModel.currentPath)
                 } label: {
-                    Label(L10n.tr("全量重扫当前目录"), systemImage: "arrow.clockwise")
+                    Label(L10n.tr("同步到媒体库"), systemImage: "square.and.arrow.down")
                 }
             } else {
                 Button {
@@ -823,10 +831,10 @@ struct MacConnectionsBrowseView: View {
 
     private func fullRescanConnection(_ connection: SavedConnection) async {
         if connection.type.requiresManualDirectorySync {
-            _ = await connectionsViewModel.scanCurrentDirectory(forceFullScan: true)
-        } else {
-            _ = await connectionsViewModel.connectAndScan(connection, forceFullScan: true)
+            connectionsViewModel.presentManualSync(for: connection, initialPath: connectionsViewModel.currentPath)
+            return
         }
+        _ = await connectionsViewModel.connectAndScan(connection, forceFullScan: true)
         if connectionsViewModel.selectedConnectionID == connection.id {
             await connectionsViewModel.refreshCurrentDirectory()
         }

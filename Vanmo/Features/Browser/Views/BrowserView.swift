@@ -68,7 +68,9 @@ struct ConnectionsView: View {
         } message: {
             Text(viewModel.errorMessage)
         }
-        .sheet(isPresented: $viewModel.showAddConnection) {
+        .sheet(isPresented: $viewModel.showAddConnection, onDismiss: {
+            viewModel.consumePendingFirstSync()
+        }) {
             AddConnectionView(viewModel: viewModel)
         }
         .sheet(item: $editingConnection) { connection in
@@ -76,6 +78,10 @@ struct ConnectionsView: View {
         }
         .sheet(isPresented: $showDirectLinks) {
             DirectLinkView()
+        }
+        .sheet(item: $viewModel.activeManualSyncRequest) { request in
+            ManualLibrarySyncSheet(request: request)
+                .environmentObject(viewModel)
         }
     }
 
@@ -274,6 +280,11 @@ struct ConnectionsView: View {
                 } label: {
                     Label(L10n.tr("连接"), systemImage: "link")
                 }
+                Button {
+                    viewModel.presentManualSync(for: connection, initialPath: connection.browserRootPath)
+                } label: {
+                    Label(L10n.tr("同步到媒体库"), systemImage: "square.and.arrow.down")
+                }
             } else {
                 Button {
                     Task { await viewModel.connectAndScan(connection) }
@@ -356,9 +367,13 @@ struct ConnectionsView: View {
                     Label(L10n.tr("刷新"), systemImage: "arrow.clockwise")
                 }
                 Button {
-                    Task { await viewModel.scanCurrentDirectory() }
+                    if let conn = viewModel.selectedConnection, conn.type.requiresManualDirectorySync {
+                        viewModel.presentManualSync(for: conn, initialPath: viewModel.currentPath)
+                    } else {
+                        Task { await viewModel.scanCurrentDirectory() }
+                    }
                 } label: {
-                    Label(L10n.tr("同步当前目录"), systemImage: "square.and.arrow.down")
+                    Label(L10n.tr("同步到媒体库"), systemImage: "square.and.arrow.down")
                 }
             } label: {
                 Image(systemName: "ellipsis")

@@ -56,6 +56,38 @@ public struct ScannedShowSummary: Identifiable, Sendable, Equatable {
     }
 }
 
+public enum ManualTVShowKey {
+    public static let prefix = "manual-tv:"
+
+    public static func normalizedTitle(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func make(showTitle: String) -> String {
+        prefix + normalizedTitle(showTitle).lowercased()
+    }
+
+    public static func isManualSeriesId(_ seriesId: String?) -> Bool {
+        guard let seriesId else { return false }
+        return seriesId.hasPrefix(prefix)
+    }
+
+    public static func isManualEpisode(_ item: MediaItem) -> Bool {
+        item.mediaType == .tvEpisode && isManualSeriesId(item.seriesId)
+    }
+
+    public static func metadataCacheKey(connectionId: UUID, showTitle: String) -> MetadataCacheKey {
+        let seriesId = make(showTitle: showTitle)
+        return MetadataCacheKey(
+            cacheKey: "server:\(connectionId.uuidString):\(seriesId)",
+            serverId: seriesId,
+            sourceConnectionId: connectionId,
+            fileURLString: nil,
+            tmdbID: nil
+        )
+    }
+}
+
 public enum ScannedShowGrouping {
     public static func normalizedShowTitle(for item: MediaItem) -> String {
         let rawTitle = item.showTitle ?? item.title
@@ -64,7 +96,14 @@ public enum ScannedShowGrouping {
     }
 
     public static func parentDirectory(for item: MediaItem) -> String {
-        MediaItemFactory.parentDirectoryPath(for: item.serverId ?? "")
+        if ManualTVShowKey.isManualSeriesId(item.seriesId), let seriesId = item.seriesId {
+            return seriesId
+        }
+        let directParent = MediaItemFactory.parentDirectoryPath(for: item.serverId ?? "")
+        if let strictTV = DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: directParent) {
+            return strictTV.showDirectoryPath
+        }
+        return directParent
     }
 
     public static func groupKey(for item: MediaItem) -> ScannedShowGroupKey {
@@ -109,9 +148,9 @@ public enum ScannedShowGrouping {
                 parentDirectory: key.parentDirectory,
                 title: key.showTitle,
                 episodeCount: episodes.count,
-                posterURL: representative.posterURL,
+                posterURL: representative.seriesPosterURL ?? representative.posterURL,
                 rating: representative.rating,
-                representativeServerId: representative.serverId
+                representativeServerId: representative.seriesId ?? representative.serverId
             )
         }
         .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
@@ -123,20 +162,39 @@ public enum ScannedShowGrouping {
                 return nil
             }
             let latestAddedAt = episodes.map(\.addedAt).max() ?? representative.addedAt
+            let isManual = ManualTVShowKey.isManualSeriesId(representative.seriesId)
+            let previewURL: URL
+            if isManual, let seriesId = representative.seriesId,
+               let placeholder = URL(string: "vanmo://series/\(seriesId)") {
+                previewURL = placeholder
+            } else {
+                previewURL = representative.fileURL
+            }
             let item = MediaItem(
                 title: key.showTitle,
-                fileURL: representative.fileURL,
+                fileURL: previewURL,
                 mediaType: .tvShow,
                 fileSize: representative.fileSize,
                 duration: representative.duration
             )
-            item.posterURL = representative.posterURL
+            item.posterURL = representative.seriesPosterURL ?? representative.posterURL
+            item.seriesPosterURL = representative.seriesPosterURL
             item.backdropURL = representative.backdropURL
+            item.logoURL = representative.logoURL
+            item.overview = representative.overview
+            item.genres = representative.genres
+            item.cast = representative.cast
+            item.director = representative.director
+            item.originCountry = representative.originCountry
             item.year = representative.year
             item.rating = representative.rating
+            item.tmdbID = representative.tmdbID
             item.showTitle = key.showTitle
             item.sourceConnectionId = representative.sourceConnectionId
-            item.serverId = representative.serverId
+            item.seriesId = representative.seriesId
+            item.serverId = ManualTVShowKey.isManualSeriesId(representative.seriesId)
+                ? representative.seriesId
+                : representative.serverId
             item.addedAt = latestAddedAt
             return item
         }
@@ -148,6 +206,11 @@ public enum ScannedShowGrouping {
         showTitle: String,
         parentDirectory: String
     ) -> [MediaItem] {
+        if ManualTVShowKey.isManualSeriesId(parentDirectory) {
+            return episodeItems(from: items)
+                .filter { $0.sourceConnectionId == connectionId && $0.seriesId == parentDirectory }
+                .sorted(by: episodeSortPredicate)
+        }
         let key = ScannedShowGroupKey(
             connectionId: connectionId,
             parentDirectory: parentDirectory,

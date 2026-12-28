@@ -103,7 +103,10 @@ struct VanmoMacRootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: appState.isSidebarExpanded)
-        .sheet(isPresented: $appState.isAddConnectionPresented, onDismiss: refreshLibraryAfterConnection) {
+        .sheet(isPresented: $appState.isAddConnectionPresented, onDismiss: {
+            refreshLibraryAfterConnection()
+            connectionsViewModel.consumePendingFirstSync()
+        }) {
             MacAddConnectionView(viewModel: connectionsViewModel)
                 .macTheme(activeTheme)
                 .presentationBackground(.clear)
@@ -112,6 +115,11 @@ struct VanmoMacRootView: View {
             MacAddConnectionView(viewModel: connectionsViewModel, editingConnection: connection)
                 .macTheme(activeTheme)
                 .presentationBackground(.clear)
+        }
+        .sheet(item: $connectionsViewModel.activeManualSyncRequest) { request in
+            MacManualLibrarySyncSheet(request: request)
+                .environmentObject(connectionsViewModel)
+                .macTheme(activeTheme)
         }
         .task {
             appState.configurePlayerDependencies(

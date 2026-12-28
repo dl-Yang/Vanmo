@@ -152,8 +152,8 @@ final class FanartAndWikidataTests: XCTestCase {
         let claimsJSON = """
         {"claims":{"P18":[{"mainsnak":{"datavalue":{"value":"Leonardo DiCaprio.jpg"}}}]}}
         """
-        let typeClaimsJSON = """
-        {"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}
+        let typeEntityJSON = """
+        {"entities":{"Q1":{"id":"Q1","claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}],"P577":[{"mainsnak":{"datavalue":{"value":{"time":"+2010-07-16T00:00:00Z"}}}}]}}}}
         """
         let relatedJSON = """
         {
@@ -182,10 +182,10 @@ final class FanartAndWikidataTests: XCTestCase {
             if query.contains("wbsearchentities") {
                 return (Data(searchJSON.utf8), response)
             }
+            if query.contains("wbgetentities"), query.contains("props=claims") {
+                return (Data(typeEntityJSON.utf8), response)
+            }
             if query.contains("wbgetclaims") {
-                if query.contains("property=P31") {
-                    return (Data(typeClaimsJSON.utf8), response)
-                }
                 return (Data(claimsJSON.utf8), response)
             }
             if query.contains("ids=Q1") {
@@ -203,7 +203,7 @@ final class FanartAndWikidataTests: XCTestCase {
                 uniquingKeysWith: { first, _ in first }
             )
         }
-        let relatedEntityQuery = queryMaps.first { $0["action"] == "wbgetentities" && $0["ids"] != "Q1" }
+        let relatedEntityQuery = queryMaps.first { $0["action"] == "wbgetentities" && $0["props"] == "labels" }
         XCTAssertEqual(relatedEntityQuery?["props"], "labels")
         XCTAssertEqual(relatedEntityQuery?["languagefallback"], "1")
         XCTAssertEqual(relatedEntityQuery?["languages"], "zh-hans|zh-cn|zh-sg|zh|en")
@@ -250,13 +250,12 @@ final class FanartAndWikidataTests: XCTestCase {
         }}}}
         """
         let claimsJSON = #"{"claims":{}}"#
-        let typeClaimsJSON = #"{"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}"#
         let client = WikidataClient { request in
             let q = request.url?.query ?? ""
             let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             if q.contains("wbsearchentities") { return (Data(searchJSON.utf8), res) }
             if q.contains("wbgetclaims") {
-                return (Data((q.contains("property=P31") ? typeClaimsJSON : claimsJSON).utf8), res)
+                return (Data(claimsJSON.utf8), res)
             }
             if q.contains("ids=Q1") { return (Data(mainJSON.utf8), res) }
             return (Data(relatedJSON.utf8), res)
@@ -293,9 +292,6 @@ final class FanartAndWikidataTests: XCTestCase {
             if q.contains("wbsearchentities") { return (Data(searchJSON.utf8), res) }
             if q.contains("ids=Q1") { return (Data(mainJSON.utf8), res) }
             if q.contains("wbgetclaims") {
-                if q.contains("property=P31") {
-                    return (Data(#"{"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}"#.utf8), res)
-                }
                 await tracker.record()
                 try await Task.sleep(nanoseconds: 300_000_000)
                 return (Data(#"{"claims":{}}"#.utf8), res)
@@ -333,15 +329,12 @@ final class FanartAndWikidataTests: XCTestCase {
         let claimsJSON = """
         {"claims":{"P18":[{"mainsnak":{"datavalue":{"value":"Leo.jpg"}}}]}}
         """
-        let typeClaimsJSON = """
-        {"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}
-        """
         let wikidata = WikidataClient { request in
             let q = request.url?.query ?? ""
             let res = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             if q.contains("wbsearchentities") { return (Data(searchJSON.utf8), res) }
             if q.contains("wbgetclaims") {
-                return (Data((q.contains("property=P31") ? typeClaimsJSON : claimsJSON).utf8), res)
+                return (Data(claimsJSON.utf8), res)
             }
             if q.contains("ids=Q1") { return (Data(mainJSON.utf8), res) }
             return (Data(relatedJSON.utf8), res)
@@ -431,13 +424,15 @@ final class FanartAndWikidataTests: XCTestCase {
                 if q.contains("search=Dune") { return (Data(disguisedGameSearch.utf8), res) }
                 return (Data(searchJSON.utf8), res)
             }
-            if q.contains("wbgetclaims"), q.contains("property=P31") {
+            if q.contains("wbgetentities"), q.contains("props=claims") {
+                let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
+                let id = items?.first(where: { $0.name == "ids" })?.value ?? ""
                 let p31: String
-                if q.contains("entity=Q10") || q.contains("entity=Q99") { p31 = "Q7889" }
-                else if q.contains("entity=Q20") { p31 = "Q7366" }
-                else if q.contains("entity=Q30") { p31 = "Q5398426" }
+                if id == "Q10" || id == "Q99" { p31 = "Q7889" }
+                else if id == "Q20" { p31 = "Q7366" }
+                else if id == "Q30" { p31 = "Q5398426" }
                 else { p31 = "Q11424" }
-                return (Data(#"{"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"\#(p31)"}}}}]}}"#.utf8), res)
+                return (Data(#"{"entities":{"\#(id)":{"id":"\#(id)","claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"\#(p31)"}}}}]}}}}"#.utf8), res)
             }
             if q.contains("ids=Q30") { return (Data(tvEntityJSON.utf8), res) }
             return (Data(movieEntityJSON.utf8), res)
@@ -500,13 +495,12 @@ final class FanartAndWikidataTests: XCTestCase {
                 }
                 return (Data(searchJSON.utf8), res)
             }
-            if q.contains("wbgetclaims"), q.contains("property=P31") {
+            if q.contains("wbgetentities"), q.contains("props=claims") {
                 let items = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems
-                if let entity = items?.first(where: { $0.name == "entity" })?.value {
-                    await box.appendClaimEntity(entity)
-                }
-                let p31 = q.contains("entity=Q36963") ? "Q36963" : (q.contains("entity=Q494929") ? "Q7889" : "Q11424")
-                return (Data(#"{"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"\#(p31)"}}}}]}}"#.utf8), res)
+                let entity = items?.first(where: { $0.name == "ids" })?.value ?? ""
+                await box.appendClaimEntity(entity)
+                let p31 = entity == "Q36963" ? "Q36963" : (entity == "Q494929" ? "Q7889" : "Q11424")
+                return (Data(#"{"entities":{"\#(entity)":{"id":"\#(entity)","claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"\#(p31)"}}}}]}}}}"#.utf8), res)
             }
             return (Data(mainJSON.utf8), res)
         }
@@ -622,12 +616,10 @@ final class FanartAndWikidataTests: XCTestCase {
     func testEnricherPreservesFallbackBackdropWhenFanartHasPosterOnly() async throws {
         let searchJSON = #"{"search":[{"id":"Q1","label":"Rosetta","description":"1999 film"}]}"#
         let mainJSON = #"{"entities":{"Q1":{"id":"Q1","labels":{"en":{"language":"en","value":"Rosetta"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}],"P4947":[{"mainsnak":{"datavalue":{"value":"11489"}}}]}}}}"#
-        let typeClaimsJSON = #"{"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}"#
         let wikidata = WikidataClient { req in
             let q = req.url?.query ?? ""
             let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             if q.contains("wbsearchentities") { return (Data(searchJSON.utf8), res) }
-            if q.contains("wbgetclaims"), q.contains("property=P31") { return (Data(typeClaimsJSON.utf8), res) }
             return (Data(mainJSON.utf8), res)
         }
         let fanart = FanartClient { req in
@@ -921,6 +913,178 @@ final class FanartAndWikidataTests: XCTestCase {
         } else {
             XCTFail("Expected .failed when Fanart lookup is skipped due to missing API key")
         }
+    }
+
+    func testWikidataStripsTrailingYearAndValidatesReleaseYear() async throws {
+        let (halfTitle, halfYear) = WikidataClient.stripTrailingYear(from: "Rich Man, Poor Woman (2012)")
+        XCTAssertEqual(halfTitle, "Rich Man, Poor Woman")
+        XCTAssertEqual(halfYear, 2012)
+        let (fullTitle, fullYear) = WikidataClient.stripTrailingYear(from: "有钱男与贫穷女（2012）")
+        XCTAssertEqual(fullTitle, "有钱男与贫穷女")
+        XCTAssertEqual(fullYear, 2012)
+
+        let searchJSON = """
+        {"search":[
+          {"id":"Q2018","label":"Rich Man, Poor Woman","description":"South Korean television series"},
+          {"id":"Q626515","label":"Rich Man, Poor Woman","description":"Japanese television drama"}
+        ]}
+        """
+        let entities: [String: String] = [
+            "Q2018": #"{"id":"Q2018","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2018-05-09T00:00:00Z"}}}}]}}"#,
+            "Q626515": #"{"id":"Q626515","labels":{"zh-hans":{"language":"zh-hans","value":"RICH MAN, POOR WOMAN"},"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2012-07-09T00:00:00Z"}}}}]}}"#
+        ]
+        actor SearchRecorder {
+            var queries: [String] = []
+            func append(_ q: String) { queries.append(q) }
+        }
+        let recorder = SearchRecorder()
+        let client = WikidataClient { req in
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let map = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+            let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if map["action"] == "wbsearchentities" {
+                await recorder.append(map["search"] ?? "")
+                return (Data(searchJSON.utf8), res)
+            }
+            let id = map["ids"] ?? ""
+            return (Data(#"{"entities":{"\#(id)":\#(entities[id] ?? "{}")}}"#.utf8), res)
+        }
+
+        let resolved = try await client.fetchMetadata(title: "Rich Man, Poor Woman (2012)", year: nil, isTV: true)
+        let sentQueries = await recorder.queries
+        XCTAssertTrue(sentQueries.allSatisfy { $0 == "Rich Man, Poor Woman" })
+        XCTAssertEqual(resolved?.qid, "Q626515")
+        XCTAssertEqual(resolved?.year, 2012)
+
+        let direct = try await client.fetchMetadata(title: "Q626515", year: nil, isTV: true)
+        XCTAssertEqual(direct?.qid, "Q626515")
+    }
+
+    func testWikidataExternalIDLookupAndWikipediaFallback() async throws {
+        actor RequestLog {
+            var urls: [URL] = []
+            func append(_ url: URL) { urls.append(url) }
+        }
+        let log = RequestLog()
+        let client = WikidataClient { req in
+            await log.append(req.url!)
+            let host = req.url?.host ?? ""
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let map = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+            let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+
+            if host == "www.wikidata.org", map["list"] == "search", map["srsearch"] == "haswbstatement:P4983=44792" {
+                return (Data(#"{"query":{"search":[{"title":"Q626515"}]}}"#.utf8), res)
+            }
+            if host == "www.wikidata.org", map["action"] == "wbsearchentities" {
+                return (Data(#"{"search":[]}"#.utf8), res)
+            }
+            if host == "ja.wikipedia.org", map["generator"] == "search" {
+                return (Data(#"{"query":{"pages":{"1":{"index":1,"title":"リッチマン、プアウーマン","pageprops":{"wikibase_item":"Q626515"}}}}}"#.utf8), res)
+            }
+            if host.hasSuffix("wikipedia.org") {
+                throw URLError(.timedOut)
+            }
+            if map["ids"] == "Q626515" {
+                return (Data(#"{"entities":{"Q626515":{"id":"Q626515","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2012-07-09T00:00:00Z"}}}}]}}}}"#.utf8), res)
+            }
+            return (Data(#"{"entities":{}}"#.utf8), res)
+        }
+
+        let byExternal = try await client.fetchMetadata(title: "Unknown Local Title", year: 2012, isTV: true, tmdbID: 44792)
+        XCTAssertEqual(byExternal?.qid, "Q626515")
+
+        let byWiki = try await client.fetchMetadata(title: "リッチマン、プアウーマン", year: 2012, isTV: true)
+        XCTAssertEqual(byWiki?.qid, "Q626515")
+        let recorded = await log.urls
+        XCTAssertTrue(recorded.contains { $0.host == "ja.wikipedia.org" })
+        XCTAssertEqual(WikidataClient.orderedSearchLanguages(for: "リッチマン、プアウーマン").first, "ja")
+        XCTAssertEqual(WikidataClient.orderedSearchLanguages(for: "리치맨").first, "ko")
+    }
+
+    func testWikidataYearPriorityAndWikipediaRelevanceDefense() async throws {
+        let searchJSON = """
+        {"search":[
+          {"id":"Q101","label":"Rich Man, Poor Woman","description":"Japanese television drama"},
+          {"id":"Q102","label":"Rich Man, Poor Woman","description":"Japanese television drama"},
+          {"id":"Q103","label":"Rich Man, Poor Woman","description":"Japanese television drama"},
+          {"id":"Q104","label":"Rich Man, Poor Woman","description":"South Korean television series"}
+        ]}
+        """
+        let entities: [String: String] = [
+            "Q101": #"{"id":"Q101","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}]}}"#,
+            "Q102": #"{"id":"Q102","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2013-01-01T00:00:00Z"}}}}]}}"#,
+            "Q103": #"{"id":"Q103","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2012-07-09T00:00:00Z"}}}}]}}"#,
+            "Q104": #"{"id":"Q104","labels":{"en":{"language":"en","value":"Rich Man, Poor Woman"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2018-05-09T00:00:00Z"}}}}]}}"#,
+            "Q105": #"{"id":"Q105","labels":{"zh":{"language":"zh","value":"完全无关的电视剧"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q5398426"}}}}],"P580":[{"mainsnak":{"datavalue":{"value":{"time":"+2012-01-01T00:00:00Z"}}}}]}}"#
+        ]
+        let priorityClient = WikidataClient { req in
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let map = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+            let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if map["action"] == "wbsearchentities" { return (Data(searchJSON.utf8), res) }
+            let id = map["ids"] ?? ""
+            return (Data(#"{"entities":{"\#(id)":\#(entities[id] ?? "{}")}}"#.utf8), res)
+        }
+
+        let exact = try await priorityClient.fetchMetadata(title: "Rich Man, Poor Woman", year: 2012, isTV: true)
+        XCTAssertEqual(exact?.qid, "Q103")
+
+        let nearOnlyClient = WikidataClient { req in
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let map = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+            let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if map["action"] == "wbsearchentities" {
+                return (Data(#"{"search":[{"id":"Q102","label":"Rich Man, Poor Woman","description":"Japanese television drama"}]}"#.utf8), res)
+            }
+            let id = map["ids"] ?? ""
+            return (Data(#"{"entities":{"\#(id)":\#(entities[id] ?? "{}")}}"#.utf8), res)
+        }
+        let near = try await nearOnlyClient.fetchMetadata(title: "Rich Man, Poor Woman", year: 2012, isTV: true, allowWikipediaFallback: false)
+        XCTAssertEqual(near?.qid, "Q102")
+
+        let mismatchClient = WikidataClient { req in
+            let host = req.url?.host ?? ""
+            let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let map = Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+            let res = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if host == "www.wikidata.org", map["list"] == "search" {
+                let sr = map["srsearch"] ?? ""
+                if sr == "haswbstatement:P4947=27205" || sr == "haswbstatement:P345=tt1375666" {
+                    return (Data(#"{"query":{"search":[{"title":"Q103"}]}}"#.utf8), res)
+                }
+                return (Data(#"{"query":{"search":[]}}"#.utf8), res)
+            }
+            if host == "www.wikidata.org", map["action"] == "wbsearchentities" {
+                if map["search"] == "Remote Remake" {
+                    return (Data(#"{"search":[{"id":"Q104","label":"Remote Remake","description":"television series"}]}"#.utf8), res)
+                }
+                return (Data(#"{"search":[]}"#.utf8), res)
+            }
+            if host == "zh.wikipedia.org" {
+                return (Data(#"{"query":{"pages":{"1":{"index":1,"title":"完全无关的条目","pageprops":{"wikibase_item":"Q105"}}}}}"#.utf8), res)
+            }
+            if host.hasSuffix("wikipedia.org") {
+                throw URLError(.timedOut)
+            }
+            let id = map["ids"] ?? ""
+            if id == "Q103" {
+                return (Data(#"{"entities":{"Q103":{"id":"Q103","labels":{"en":{"language":"en","value":"Inception"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q11424"}}}}]}}}}"#.utf8), res)
+            }
+            return (Data(#"{"entities":{"\#(id)":\#(entities[id] ?? "{}")}}"#.utf8), res)
+        }
+
+        let rejectedOld = try await mismatchClient.fetchMetadata(title: "Remote Remake", year: 2012, isTV: true, allowWikipediaFallback: false)
+        XCTAssertNil(rejectedOld)
+
+        let rejectedUnrelatedWiki = try await mismatchClient.fetchMetadata(title: "有钱男与贫穷女", year: 2012, isTV: true)
+        XCTAssertNil(rejectedUnrelatedWiki)
+
+        let byMovieTMDB = try await mismatchClient.fetchMetadata(title: "Any", year: nil, isTV: false, tmdbID: 27205)
+        XCTAssertEqual(byMovieTMDB?.qid, "Q103")
+
+        let byIMDb = try await mismatchClient.fetchMetadata(title: "Any", year: nil, isTV: false, imdbID: "tt1375666")
+        XCTAssertEqual(byIMDb?.qid, "Q103")
     }
 
     func testMetadataCacheNotFoundFlagPersistsAndClearsOnStore() async throws {

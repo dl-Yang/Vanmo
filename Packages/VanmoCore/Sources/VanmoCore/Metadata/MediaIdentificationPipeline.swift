@@ -39,7 +39,7 @@ public enum MediaIdentificationPipeline {
 
     // MARK: - Private
 
-    private static func isIgnoredRelease(_ fileName: String) -> Bool {
+    static func isIgnoredRelease(_ fileName: String) -> Bool {
         let lower = fileName.lowercased()
         let ignoredTokens = ["sample", "trailer", "preview", "teaser", "deleted.scene", "featurette"]
         return ignoredTokens.contains { lower.contains($0) }
@@ -101,6 +101,9 @@ public enum MediaIdentificationPipeline {
                 mediaType = .tvEpisode
                 if let folderShow = directory.showTitle, !folderShow.isEmpty {
                     showTitle = folderShow
+                }
+                if year == nil {
+                    year = directory.year
                 }
                 if season == nil {
                     season = directory.season
@@ -191,6 +194,20 @@ public struct DirectorySemantics: Sendable, Equatable {
     public let confidence: Double
 }
 
+public struct StrictTVEpisodeDirectory: Sendable, Equatable {
+    public let showTitle: String
+    public let year: Int?
+    public let season: Int
+    public let showDirectoryPath: String
+
+    public init(showTitle: String, year: Int?, season: Int, showDirectoryPath: String) {
+        self.showTitle = showTitle
+        self.year = year
+        self.season = season
+        self.showDirectoryPath = showDirectoryPath
+    }
+}
+
 public enum DirectorySemanticsParser {
     private static let movieFolderNames: Set<String> = [
         "movies", "movie", "films", "film", "电影", "影片"
@@ -200,6 +217,113 @@ public enum DirectorySemanticsParser {
         "tv", "tv shows", "tvshows", "series", "shows", "television",
         "电视剧", "剧集", "电视", "番剧", "动漫"
     ]
+
+    private static let specialSeasonNames: Set<String> = [
+        "specials", "special", "sp", "sp0", "sp00", "ova", "oad",
+        "extras", "extra", "featurettes", "bonus",
+        "特别篇", "特別篇", "番外", "番外篇", "特典", "花絮", "sp篇",
+        "特別編", "スペシャル", "総集編", "스페셜"
+    ]
+
+    private static let chineseDigitMap: [Character: Int] = [
+        "零": 0, "〇": 0,
+        "一": 1, "壹": 1,
+        "二": 2, "两": 2, "兩": 2, "貳": 2, "贰": 2,
+        "三": 3, "參": 3, "参": 3,
+        "四": 4, "肆": 4,
+        "五": 5, "伍": 5,
+        "六": 6, "陸": 6, "陆": 6,
+        "七": 7, "柒": 7,
+        "八": 8, "捌": 8,
+        "九": 9, "玖": 9
+    ]
+
+    private static let titleYearRegex = try? NSRegularExpression(pattern: #"^(.*?)(?:\((\d{4})\)|（(\d{4})）)\s*$"#)
+    private static let numericSeasonRegexes: [NSRegularExpression] = [
+        #"^(?:season|series)[\s._-]*(\d{1,2})$"#,
+        #"^s(\d{1,2})$"#,
+        #"^第\s*(\d{1,2})\s*(?:季|部|期|辑|輯|シーズン)$"#,
+        #"^(?:シーズン|시즌)[\s._-]*(\d{1,2})$"#,
+        #"^(\d{1,2})\s*期$"#,
+        #"^(\d{1,2})$"#
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+    private static let chineseSeasonRegex = try? NSRegularExpression(
+        pattern: #"^第\s*([零〇一二两兩三四五六七八九十壹貳贰參参肆伍陸陆柒捌玖]+)\s*(?:季|部|期|辑|輯)$"#
+    )
+
+    public static func isCategoryRootFolder(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return movieFolderNames.contains(lower) || tvFolderNames.contains(lower)
+    }
+
+    public static func parseTitleYear(from folder: String) -> (String, Int?) {
+        let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let regex = titleYearRegex,
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let titleRange = Range(match.range(at: 1), in: trimmed) else {
+            return (trimmed, nil)
+        }
+        let yearRange = Range(match.range(at: 2), in: trimmed) ?? Range(match.range(at: 3), in: trimmed)
+        guard let yearRange,
+              let year = Int(trimmed[yearRange]),
+              (1880...2200).contains(year) else {
+            return (trimmed, nil)
+        }
+        let title = String(trimmed[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            return (trimmed, nil)
+        }
+        return (title, year)
+    }
+
+    public static func parseSeasonNumber(from folder: String) -> Int? {
+        let trimmed = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+
+        if specialSeasonNames.contains(lower) {
+            return 0
+        }
+
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        for regex in numericSeasonRegexes {
+            if let match = regex.firstMatch(in: trimmed, range: range),
+               let seasonRange = Range(match.range(at: 1), in: trimmed),
+               let season = Int(trimmed[seasonRange]),
+               (0...99).contains(season) {
+                return season
+            }
+        }
+
+        if let regex = chineseSeasonRegex,
+           let match = regex.firstMatch(in: trimmed, range: range),
+           let numeralRange = Range(match.range(at: 1), in: trimmed),
+           let season = parseChineseNumeral(String(trimmed[numeralRange])),
+           (0...99).contains(season) {
+            return season
+        }
+
+        return nil
+    }
+
+    public static func parseStrictTVShowEpisode(directoryPath: String) -> StrictTVEpisodeDirectory? {
+        let components = normalizedComponents(directoryPath)
+        guard components.count >= 2 else { return nil }
+        let seasonFolder = components[components.count - 1]
+        guard let season = parseSeasonNumber(from: seasonFolder) else { return nil }
+        let showFolder = components[components.count - 2]
+        guard !isCategoryRootFolder(showFolder), parseSeasonNumber(from: showFolder) == nil else { return nil }
+        let (showTitle, year) = parseTitleYear(from: showFolder)
+        guard !showTitle.isEmpty else { return nil }
+        let showDirectoryPath = MediaItemFactory.parentDirectoryPath(for: directoryPath)
+        return StrictTVEpisodeDirectory(
+            showTitle: showTitle,
+            year: year,
+            season: season,
+            showDirectoryPath: showDirectoryPath
+        )
+    }
 
     public static func parse(directoryPath: String) -> DirectorySemantics? {
         let components = normalizedComponents(directoryPath)
@@ -226,12 +350,12 @@ public enum DirectorySemanticsParser {
                 if let seasonInfo = parseSeasonFolder(components, startIndex: index + 2, showTitle: showFolder) {
                     return seasonInfo
                 }
-                let (showTitle, _) = parseTitleYear(from: showFolder)
+                let (showTitle, year) = parseTitleYear(from: showFolder)
                 return DirectorySemantics(
                     kind: .tvShowRoot,
                     title: showTitle,
                     showTitle: showTitle,
-                    year: nil,
+                    year: year,
                     season: nil,
                     confidence: 0.7
                 )
@@ -252,16 +376,36 @@ public enum DirectorySemanticsParser {
             .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
-    private static func parseTitleYear(from folder: String) -> (String, Int?) {
-        if let regex = try? NSRegularExpression(pattern: #"^(.*)\((\d{4})\)\s*$"#),
-           let match = regex.firstMatch(in: folder, range: NSRange(folder.startIndex..., in: folder)),
-           let titleRange = Range(match.range(at: 1), in: folder),
-           let yearRange = Range(match.range(at: 2), in: folder) {
-            let title = String(folder[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let year = Int(folder[yearRange])
-            return (title, year)
+    private static func parseChineseNumeral(_ text: String) -> Int? {
+        let chars = Array(text)
+        guard !chars.isEmpty else { return nil }
+        if chars.count == 1 {
+            if chars[0] == "十" { return 10 }
+            return chineseDigitMap[chars[0]]
         }
-        return (folder, nil)
+        if let tenIndex = chars.firstIndex(of: "十") {
+            let tens: Int
+            if tenIndex == 0 {
+                tens = 1
+            } else if tenIndex == 1, let digit = chineseDigitMap[chars[0]] {
+                tens = digit
+            } else {
+                return nil
+            }
+            if tenIndex == chars.count - 1 {
+                return tens * 10
+            }
+            if tenIndex == chars.count - 2, let ones = chineseDigitMap[chars[chars.count - 1]] {
+                return tens * 10 + ones
+            }
+            return nil
+        }
+        var value = 0
+        for ch in chars {
+            guard let digit = chineseDigitMap[ch] else { return nil }
+            value = value * 10 + digit
+        }
+        return value
     }
 
     private static func parseSeasonFolder(
@@ -271,36 +415,23 @@ public enum DirectorySemanticsParser {
     ) -> DirectorySemantics? {
         guard startIndex >= 0, startIndex < components.count else { return nil }
         let folder = components[startIndex]
-        let patterns = [
-            #"^[Ss]eason[\s._-]*(\d{1,2})$"#,
-            #"^[Ss](\d{1,2})$"#,
-            #"^第[\s]*(\d{1,2})[\s]*季$"#,
-            #"^Season[\s._-]*(\d{1,2})$"#
-        ]
+        guard let season = parseSeasonNumber(from: folder) else { return nil }
 
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: folder, range: NSRange(folder.startIndex..., in: folder)),
-               let seasonRange = Range(match.range(at: 1), in: folder),
-               let season = Int(folder[seasonRange]) {
-                let resolvedShowTitle: String?
-                if let showTitle {
-                    resolvedShowTitle = parseTitleYear(from: showTitle).0
-                } else if startIndex > 0 {
-                    resolvedShowTitle = parseTitleYear(from: components[startIndex - 1]).0
-                } else {
-                    resolvedShowTitle = nil
-                }
-                return DirectorySemantics(
-                    kind: .tvSeason,
-                    title: resolvedShowTitle,
-                    showTitle: resolvedShowTitle,
-                    year: nil,
-                    season: season,
-                    confidence: 0.8
-                )
-            }
+        let resolved: (String, Int?)?
+        if let showTitle {
+            resolved = parseTitleYear(from: showTitle)
+        } else if startIndex > 0, !isCategoryRootFolder(components[startIndex - 1]) {
+            resolved = parseTitleYear(from: components[startIndex - 1])
+        } else {
+            resolved = nil
         }
-        return nil
+        return DirectorySemantics(
+            kind: .tvSeason,
+            title: resolved?.0,
+            showTitle: resolved?.0,
+            year: resolved?.1,
+            season: season,
+            confidence: 0.8
+        )
     }
 }

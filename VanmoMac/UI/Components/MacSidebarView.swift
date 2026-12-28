@@ -580,26 +580,28 @@ struct MacSidebarView: View {
     }
 
     private func syncConnection(_ connection: SavedConnection) {
+        if connection.type.requiresManualDirectorySync {
+            let initialPath = connectionsViewModel.selectedConnection?.id == connection.id
+                ? connectionsViewModel.currentPath
+                : connection.browserRootPath
+            connectionsViewModel.presentManualSync(for: connection, initialPath: initialPath)
+            return
+        }
         Task {
-            if connection.type.requiresManualDirectorySync,
-               connectionsViewModel.selectedConnection?.id == connection.id {
-                _ = await connectionsViewModel.scanCurrentDirectory()
-            } else {
-                _ = await connectionsViewModel.connectAndScan(connection)
-            }
+            _ = await connectionsViewModel.connectAndScan(connection)
         }
     }
 
     private func fullRescanConnection(_ connection: SavedConnection) {
+        if connection.type.requiresManualDirectorySync {
+            let initialPath = connectionsViewModel.selectedConnection?.id == connection.id
+                ? connectionsViewModel.currentPath
+                : connection.browserRootPath
+            connectionsViewModel.presentManualSync(for: connection, initialPath: initialPath)
+            return
+        }
         Task {
-            if connection.type.requiresManualDirectorySync,
-               connectionsViewModel.selectedConnection?.id == connection.id {
-                _ = await connectionsViewModel.scanCurrentDirectory(forceFullScan: true)
-            } else if connection.type.requiresManualDirectorySync {
-                _ = await connectionsViewModel.connectAndScan(connection)
-            } else {
-                _ = await connectionsViewModel.connectAndScan(connection, forceFullScan: true)
-            }
+            _ = await connectionsViewModel.connectAndScan(connection, forceFullScan: true)
         }
     }
 

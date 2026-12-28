@@ -43,7 +43,7 @@ public enum LibraryScanTrigger {
             return .directory(path: scanPath)
         }
 
-        if type.requiresManualDirectorySync, scanPath == nil, !hasLocalMediaItems {
+        if type.requiresManualDirectorySync && scanPath == nil {
             return .shallowRoot
         }
 

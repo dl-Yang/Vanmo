@@ -155,6 +155,8 @@ final class MacMediaDetailStore: ObservableObject {
     private var loadGeneration = 0
     private var episodeStartIndex = 0
     private var episodeLoadGeneration = 0
+    private var modelContextRef: ModelContext?
+    private var manualEpisodesByID: [String: MediaItem] = [:]
     private var metadataCacheRecord: MetadataCacheRecord?
     private var metadataRootDirectory: URL?
     private var initialEpisodeTask: Task<Void, Never>?
@@ -292,6 +294,10 @@ final class MacMediaDetailStore: ObservableObject {
         PlaybackProgressPersistence.syncState(for: item, in: modelContext)
         isFavorite = item.isFavorite
 
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+            return
+        }
         guard item.mediaType == .tvShow, !seasonEpisodes.isEmpty else { return }
         let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
         guard !localEpisodes.isEmpty else { return }
@@ -416,6 +422,10 @@ final class MacMediaDetailStore: ObservableObject {
         let root = (try? await MetadataCache.shared.rootDirectoryURL())
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         metadataRootDirectory = root
+        modelContextRef = modelContext
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+        }
         let connection = try? mediaServerConnectionSnapshot(for: item, in: modelContext)
         let canRefresh = supportsMetadataRefresh(for: item, in: modelContext)
         let updates = metadataLoader.updates(
@@ -474,6 +484,11 @@ final class MacMediaDetailStore: ObservableObject {
         item: MediaItem
     ) {
         metadataCacheRecord = record
+        if record.source == .fanart, ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            for localEpisode in fetchManualShowEpisodes(for: item, in: modelContextRef) {
+                LibraryMetadataEnricher.apply(record: record, to: localEpisode)
+            }
+        }
         if record.source == .fanart {
             LibraryMetadataEnricher.apply(record: record, to: item)
         }
@@ -584,6 +599,10 @@ final class MacMediaDetailStore: ObservableObject {
               item.mediaType == .tvShow else {
             return
         }
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+            return
+        }
         guard let season = selectedSeason else { return }
 
         if reset {
@@ -658,6 +677,62 @@ final class MacMediaDetailStore: ObservableObject {
             // loadMore 失败保留 hasMore，便于再次滚动重试
         }
 
+        applyTechnicalFields(from: seasonEpisodes)
+    }
+
+    private func fetchManualShowEpisodes(for item: MediaItem, in modelContext: ModelContext?) -> [MediaItem] {
+        guard let modelContext,
+              let seriesId = item.seriesId,
+              let connectionId = item.sourceConnectionId else {
+            return []
+        }
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { media in
+                media.sourceConnectionId == connectionId && media.seriesId == seriesId
+            }
+        )
+        return ((try? modelContext.fetch(descriptor)) ?? [])
+            .filter { !$0.isDeleted && $0.isInLibrary && $0.mediaType == .tvEpisode }
+            .sorted(by: ScannedShowGrouping.episodeSortPredicate)
+    }
+
+    private func loadManualShowEpisodes(item: MediaItem, modelContext: ModelContext) {
+        let localEpisodes = fetchManualShowEpisodes(for: item, in: modelContext)
+        manualEpisodesByID = Dictionary(
+            localEpisodes.map { ep in
+                (ep.serverId ?? ep.id.uuidString, ep)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        episodeState.seasons = [SeasonInfo(seasonNumber: 1)]
+        selectedSeason = 1
+        seasonEpisodes = localEpisodes.enumerated().map { idx, ep in
+            EpisodeInfo(
+                id: ep.serverId ?? ep.id.uuidString,
+                title: ep.episodeTitle ?? ep.originalFileName ?? ep.title,
+                seasonNumber: 1,
+                episodeNumber: ep.episodeNumber ?? (idx + 1),
+                duration: ep.duration,
+                overview: nil,
+                streamURL: ep.fileURL,
+                backdropURL: ep.posterURL,
+                fileSize: ep.fileSize,
+                originalFileName: ep.originalFileName,
+                container: ep.container,
+                remotePath: ep.serverId,
+                videoWidth: ep.videoWidth,
+                videoHeight: ep.videoHeight,
+                videoCodec: ep.videoCodec,
+                dynamicRange: ep.dynamicRange,
+                audioTracks: ep.audioTracks,
+                lastPlaybackPosition: ep.lastPlaybackPosition,
+                isWatched: ep.isWatched
+            )
+        }
+        episodeTotalCount = seasonEpisodes.count
+        hasMoreEpisodes = false
+        isLoadingEpisodes = false
+        isLoadingMoreEpisodes = false
         applyTechnicalFields(from: seasonEpisodes)
     }
 
@@ -1003,6 +1078,12 @@ final class MacMediaDetailStore: ObservableObject {
     }
 
     func makeEpisodeItem(from episode: EpisodeInfo, show: MediaItem) -> MediaItem {
+        if ManualTVShowKey.isManualSeriesId(show.seriesId),
+           let realItem = manualEpisodesByID[episode.id],
+           !realItem.isDeleted,
+           realItem.isInLibrary {
+            return realItem
+        }
         let episodeItem = MediaItem(
             title: show.title,
             fileURL: episode.streamURL,

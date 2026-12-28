@@ -174,6 +174,7 @@ public struct RemoteScanOptions: Sendable {
     public let pruneMissing: Bool
     public let isPartialScan: Bool
     public let maxConcurrentDirectories: Int
+    public let allowSeasonFolderProbe: Bool
 
     public init(
         maxDepth: Int = 8,
@@ -181,7 +182,8 @@ public struct RemoteScanOptions: Sendable {
         forceFullScan: Bool = false,
         pruneMissing: Bool = false,
         isPartialScan: Bool = false,
-        maxConcurrentDirectories: Int = 2
+        maxConcurrentDirectories: Int = 2,
+        allowSeasonFolderProbe: Bool = false
     ) {
         self.maxDepth = maxDepth
         self.batchSize = batchSize
@@ -189,6 +191,7 @@ public struct RemoteScanOptions: Sendable {
         self.pruneMissing = pruneMissing
         self.isPartialScan = isPartialScan
         self.maxConcurrentDirectories = max(1, maxConcurrentDirectories)
+        self.allowSeasonFolderProbe = allowSeasonFolderProbe
     }
 
     public static func forConnectionRoot(forceFullScan: Bool, connectionType: ConnectionType? = nil) -> RemoteScanOptions {
@@ -212,7 +215,8 @@ public struct RemoteScanOptions: Sendable {
         )
     }
 
-    /// First-connect scan of the outermost path: root files plus one folder level.
+    /// First-connect scan of the outermost path: root files plus one folder level,
+    /// probing one extra level into season subfolders of top-level show folders.
     /// Never prune — a later manual deep scan must keep those items.
     public static func forInitialShallowRoot(connectionType: ConnectionType? = nil) -> RemoteScanOptions {
         RemoteScanOptions(
@@ -220,7 +224,8 @@ public struct RemoteScanOptions: Sendable {
             forceFullScan: false,
             pruneMissing: false,
             isPartialScan: true,
-            maxConcurrentDirectories: connectionType?.serviceCapabilities.maxConcurrentDirectoryReads ?? 2
+            maxConcurrentDirectories: connectionType?.serviceCapabilities.maxConcurrentDirectoryReads ?? 2,
+            allowSeasonFolderProbe: true
         )
     }
 }

@@ -133,17 +133,36 @@ struct MacScannedLibraryListView: View {
                         subtitle: L10n.tr("%d 集", show.episodeCount),
                         posterURL: show.posterURL
                     ) {
-                        appState.openScannedShowDetail(
-                            connection: connection,
-                            showTitle: show.title,
-                            parentDirectory: show.parentDirectory
-                        )
+                        openShow(show)
                     }
                 }
             case .playlists:
                 EmptyView()
             }
         }
+    }
+
+    private func openShow(_ show: ScannedShowSummary) {
+        if ManualTVShowKey.isManualSeriesId(show.parentDirectory) {
+            let connectionId = connection.id
+            let seriesId = show.parentDirectory
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> {
+                    $0.sourceConnectionId == connectionId && $0.seriesId == seriesId
+                }
+            )
+            let episodes = ((try? modelContext.fetch(descriptor)) ?? [])
+                .filter { !$0.isDeleted && $0.isInLibrary }
+            if let preview = ScannedShowGrouping.previewItems(from: episodes).first {
+                appState.openDetail(preview)
+                return
+            }
+        }
+        appState.openScannedShowDetail(
+            connection: connection,
+            showTitle: show.title,
+            parentDirectory: show.parentDirectory
+        )
     }
 
     @ViewBuilder
@@ -155,11 +174,7 @@ struct MacScannedLibraryListView: View {
             LazyVStack(spacing: 0) {
                 ForEach(shows, id: \.id) { show in
                     Button {
-                        appState.openScannedShowDetail(
-                            connection: connection,
-                            showTitle: show.title,
-                            parentDirectory: show.parentDirectory
-                        )
+                        openShow(show)
                     } label: {
                         HStack(spacing: 14) {
                             MacRemoteImage(url: show.posterURL)

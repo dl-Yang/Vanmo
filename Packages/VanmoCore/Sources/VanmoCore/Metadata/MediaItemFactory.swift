@@ -47,8 +47,14 @@ public enum MediaItemFactory {
 
         if identification.isTV {
             item.showTitle = identification.showTitle ?? identification.title
+            if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+                item.seriesId = nil
+            }
         } else {
             item.showTitle = nil
+            if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+                item.seriesId = nil
+            }
         }
 
         item.serverId = file.path

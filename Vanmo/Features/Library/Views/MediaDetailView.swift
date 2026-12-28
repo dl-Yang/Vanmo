@@ -716,14 +716,28 @@ struct MediaDetailView: View {
             storedItem.lastPlayedAt = lastPlayedAt
             return storedItem
         }
-        // 未入库的 `vanmo://series/...` 临时展示项不插入 LocalStore，避免产生不可播的幽灵历史条目。
-        if item.modelContext == nil, !(item.mediaType == .tvShow && item.fileURL.scheme == "vanmo") {
+        // 未入库的 `vanmo://series/...` 或手动合并剧虚拟展示项不插入 LocalStore，避免产生不可播的幽灵历史条目。
+        if item.modelContext == nil,
+           !(item.mediaType == .tvShow && (item.fileURL.scheme == "vanmo" || ManualTVShowKey.isManualSeriesId(item.seriesId))) {
             modelContext.insert(item)
         }
         return item
     }
 
     private func playEpisode(_ episode: EpisodeInfo) {
+        if ManualTVShowKey.isManualSeriesId(item.seriesId),
+           let connId = item.sourceConnectionId {
+            let targetServerId: String? = episode.id
+            let descriptor = FetchDescriptor<MediaItem>(
+                predicate: #Predicate<MediaItem> { media in
+                    media.sourceConnectionId == connId && media.serverId == targetServerId
+                }
+            )
+            if let realItem = try? modelContext.fetch(descriptor).first(where: { !$0.isDeleted }) {
+                appState.play(realItem)
+                return
+            }
+        }
         let episodeItem = MediaItem(
             title: item.title,
             fileURL: episode.streamURL,
@@ -2194,6 +2208,7 @@ final class MediaDetailStore: ObservableObject {
     private var loadGeneration = 0
     private var episodeStartIndex = 0
     private var episodeLoadGeneration = 0
+    private var modelContextRef: ModelContext?
     private var metadataCacheRecord: MetadataCacheRecord?
     private var metadataRootDirectory: URL?
     private var initialEpisodeTask: Task<Void, Never>?
@@ -2286,6 +2301,10 @@ final class MediaDetailStore: ObservableObject {
     func syncLocalPlaybackStates(for item: MediaItem, in modelContext: ModelContext) {
         PlaybackProgressPersistence.syncState(for: item, in: modelContext)
 
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+            return
+        }
         guard item.mediaType == .tvShow, !seasonEpisodes.isEmpty else { return }
         let localEpisodes = fetchLocalEpisodes(for: item, in: modelContext)
         guard !localEpisodes.isEmpty else { return }
@@ -2436,6 +2455,10 @@ final class MediaDetailStore: ObservableObject {
         let root = (try? await MetadataCache.shared.rootDirectoryURL())
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         metadataRootDirectory = root
+        modelContextRef = modelContext
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+        }
         let connection = try? connectionSnapshot(for: item, in: modelContext)
         let canRefresh = supportsMetadataRefresh(for: item, in: modelContext)
         let updates = metadataLoader.updates(
@@ -2497,7 +2520,13 @@ final class MediaDetailStore: ObservableObject {
     ) {
         metadataCacheRecord = record
         if record.source == .fanart {
-            LibraryMetadataEnricher.apply(record: record, to: item)
+            if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+                for localEpisode in fetchManualShowEpisodes(for: item, in: modelContextRef) {
+                    LibraryMetadataEnricher.apply(record: record, to: localEpisode)
+                }
+            } else {
+                LibraryMetadataEnricher.apply(record: record, to: item)
+            }
         }
         var snapshot = summaryState.content ?? baseContent(for: item)
         snapshot.posterURL = record.posterRemoteURL ?? snapshot.posterURL
@@ -2594,6 +2623,10 @@ final class MediaDetailStore: ObservableObject {
               item.mediaType == .tvShow else {
             return
         }
+        if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+            loadManualShowEpisodes(item: item, modelContext: modelContext)
+            return
+        }
         guard let season = selectedSeason else { return }
 
         if reset {
@@ -2662,6 +2695,55 @@ final class MediaDetailStore: ObservableObject {
             }
         }
 
+        applyTechnicalFields(from: seasonEpisodes)
+    }
+
+    private func fetchManualShowEpisodes(for item: MediaItem, in modelContext: ModelContext?) -> [MediaItem] {
+        guard let modelContext,
+              let seriesId = item.seriesId,
+              let connectionId = item.sourceConnectionId else {
+            return []
+        }
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> { media in
+                media.sourceConnectionId == connectionId && media.seriesId == seriesId
+            }
+        )
+        return ((try? modelContext.fetch(descriptor)) ?? [])
+            .filter { !$0.isDeleted && $0.isInLibrary && $0.mediaType == .tvEpisode }
+            .sorted(by: ScannedShowGrouping.episodeSortPredicate)
+    }
+
+    private func loadManualShowEpisodes(item: MediaItem, modelContext: ModelContext) {
+        let localEpisodes = fetchManualShowEpisodes(for: item, in: modelContext)
+        episodeState.seasons = [SeasonInfo(seasonNumber: 1)]
+        selectedSeason = 1
+        seasonEpisodes = localEpisodes.enumerated().map { idx, ep in
+            EpisodeInfo(
+                id: ep.serverId ?? ep.id.uuidString,
+                title: ep.episodeTitle ?? ep.originalFileName ?? ep.title,
+                seasonNumber: 1,
+                episodeNumber: ep.episodeNumber ?? (idx + 1),
+                duration: ep.duration,
+                overview: nil,
+                streamURL: ep.fileURL,
+                backdropURL: ep.posterURL,
+                fileSize: ep.fileSize,
+                originalFileName: ep.originalFileName,
+                container: ep.container,
+                remotePath: ep.serverId,
+                videoWidth: ep.videoWidth,
+                videoHeight: ep.videoHeight,
+                videoCodec: ep.videoCodec,
+                dynamicRange: ep.dynamicRange,
+                audioTracks: ep.audioTracks,
+                lastPlaybackPosition: ep.lastPlaybackPosition,
+                isWatched: ep.isWatched
+            )
+        }
+        hasMoreEpisodes = false
+        isLoadingEpisodes = false
+        isLoadingMoreEpisodes = false
         applyTechnicalFields(from: seasonEpisodes)
     }
 

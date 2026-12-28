@@ -81,6 +81,9 @@ public actor MetadataRefreshCoordinator {
         for item: MediaItem,
         connection: MediaServerConnectionSnapshot? = nil
     ) -> RefreshSource {
+        if ManualTVShowKey.isManualSeriesId(item.seriesId), item.sourceConnectionId != nil {
+            return .fanartWikidata
+        }
         if let connection, item.serverId?.isEmpty == false {
             switch connection.type {
             case .emby, .jellyfin:

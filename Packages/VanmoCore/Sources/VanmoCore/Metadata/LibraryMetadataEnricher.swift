@@ -88,7 +88,7 @@ public actor LibraryMetadataEnricher {
     public static func makeGroups(from items: [MediaItem]) -> [LibraryMetadataGroup] {
         var buckets: [String: (target: LibraryMetadataTarget, keys: [MetadataCacheKey], seenKeys: Set<String>, ids: [PersistentIdentifier])] = [:]
         var order: [String] = []
-        for item in items where !item.isDeleted && item.isInLibrary {
+        for item in items where !item.isDeleted && item.isInLibrary && !ManualTVShowKey.isManualEpisode(item) {
             let target = LibraryMetadataTarget.from(item: item)
             let groupKey: String
             if target.isTV {
@@ -157,7 +157,8 @@ public actor LibraryMetadataEnricher {
             wiki = try await wikidata.fetchMetadata(
                 title: target.title,
                 year: target.year,
-                isTV: target.isTV
+                isTV: target.isTV,
+                tmdbID: target.tmdbID
             )
         } catch is CancellationError {
             throw CancellationError()
@@ -567,7 +568,7 @@ public actor LibraryMetadataEnricher {
                     item.seriesPosterURL = poster
                     changed = true
                 }
-                if item.posterURL == nil {
+                if !ManualTVShowKey.isManualSeriesId(item.seriesId), item.posterURL == nil {
                     item.posterURL = poster
                     changed = true
                 }

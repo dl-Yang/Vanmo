@@ -5,7 +5,7 @@ import XCTest
 @testable import VanmoCore
 
 final class LibraryScanTriggerTests: XCTestCase {
-    func testManualTypeWithoutLocalItemsUsesShallowRoot() {
+    func testManualTypeWithoutLocalItemsRunsShallowRootScan() {
         let scope = LibraryScanTrigger.fileScanScope(
             type: .smb,
             scanPath: nil,
@@ -109,17 +109,19 @@ final class ScanItemPathKeyTests: XCTestCase {
 }
 
 final class RemoteScanOptionsShallowTests: XCTestCase {
-    func testInitialShallowRootDoesNotPruneAndStopsAtDepthOne() {
+    func testInitialShallowRootDoesNotPruneStopsAtDepthOneAndProbesSeasons() {
         let options = RemoteScanOptions.forInitialShallowRoot(connectionType: .smb)
         XCTAssertEqual(options.maxDepth, 1)
         XCTAssertFalse(options.pruneMissing)
         XCTAssertTrue(options.isPartialScan)
+        XCTAssertTrue(options.allowSeasonFolderProbe)
     }
 
     func testShallowRootScopeMapsToShallowOptions() {
         let options = RemoteScanOptions.forScope(.shallowRoot, forceFullScan: true, connectionType: .smb)
         XCTAssertEqual(options.maxDepth, 1)
         XCTAssertFalse(options.pruneMissing)
+        XCTAssertTrue(options.allowSeasonFolderProbe)
         XCTAssertTrue(ScanScope.shallowRoot.isPartialScan)
     }
 }
@@ -197,6 +199,45 @@ final class EpisodeClusterPlannerTests: XCTestCase {
 }
 
 final class ScannedShowGroupingTests: XCTestCase {
+    func testGroupsMultipleSeasonsUnderSameShowRoot() {
+        let connectionId = UUID()
+        let s1 = makeEpisode(
+            connectionId: connectionId,
+            path: "/TV/Show (2020)/Season 01/ep1.mkv",
+            showTitle: "Show",
+            episode: 1
+        )
+        s1.seasonNumber = 1
+        let s2 = makeEpisode(
+            connectionId: connectionId,
+            path: "/TV/Show (2020)/第二季/ep1.mp4",
+            showTitle: "Show",
+            episode: 1
+        )
+        s2.seasonNumber = 2
+        let otherRoot = makeEpisode(
+            connectionId: connectionId,
+            path: "/Other/Show (2020)/Season 01/ep1.mkv",
+            showTitle: "Show",
+            episode: 1
+        )
+        otherRoot.seasonNumber = 1
+
+        let summaries = ScannedShowGrouping.summaries(from: [s1, s2, otherRoot])
+        XCTAssertEqual(summaries.count, 2)
+        let merged = summaries.first { $0.parentDirectory == "/TV/Show (2020)" }
+        XCTAssertEqual(merged?.episodeCount, 2)
+        XCTAssertEqual(
+            ScannedShowGrouping.episodes(
+                from: [s1, s2, otherRoot],
+                connectionId: connectionId,
+                showTitle: "Show",
+                parentDirectory: "/TV/Show (2020)"
+            ).map(\.seasonNumber),
+            [1, 2]
+        )
+    }
+
     func testDoesNotMergeSameShowTitleAcrossFolders() {
         let connectionId = UUID()
         let left = makeEpisode(

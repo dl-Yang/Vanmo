@@ -215,9 +215,18 @@ public actor MediaScanner {
 
             let nfoByFileName = await loadNFOMap(from: files, service: service, directoryPath: current)
 
+            let maxDepth = await state.maxDepth
+            let allowSeasonProbe = await state.allowSeasonFolderProbe
+            let currentLeaf = (current as NSString).lastPathComponent
+            let canProbeSeasonChildren = !DirectorySemanticsParser.isCategoryRootFolder(currentLeaf)
+                && DirectorySemanticsParser.parseSeasonNumber(from: currentLeaf) == nil
             for file in files where file.isDirectory {
-                let maxDepth = await state.maxDepth
                 if depth < maxDepth {
+                    await state.enqueueDirectory(file.path, depth: depth + 1)
+                } else if allowSeasonProbe,
+                          depth == maxDepth,
+                          canProbeSeasonChildren,
+                          DirectorySemanticsParser.parseSeasonNumber(from: file.name) != nil {
                     await state.enqueueDirectory(file.path, depth: depth + 1)
                 }
             }
@@ -300,24 +309,57 @@ public actor MediaScanner {
         directoryPath: String,
         nfoByFileName: [String: ParsedNFOMetadata]
     ) -> [String: MediaIdentificationResult] {
-        var parsedByName: [String: ParsedFileName] = [:]
         var identifications: [String: MediaIdentificationResult] = [:]
 
+        if let strictTV = DirectorySemanticsParser.parseStrictTVShowEpisode(directoryPath: directoryPath) {
+            let eligibleVideos = videoFiles
+                .filter { !MediaIdentificationPipeline.isIgnoredRelease($0.name) }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            for (index, file) in eligibleVideos.enumerated() {
+                let episode = index + 1
+                let parsed = MediaIdentificationPipeline.identify(
+                    fileName: file.name,
+                    directoryPath: directoryPath,
+                    nfoByFileName: nfoByFileName
+                )
+                identifications[file.name] = MediaIdentificationResult(
+                    title: LocalizedFormat.episodeLabel(episode),
+                    showTitle: strictTV.showTitle,
+                    episodeTitle: (file.name as NSString).deletingPathExtension,
+                    year: strictTV.year ?? parsed?.year,
+                    season: strictTV.season,
+                    episode: episode,
+                    mediaType: .tvEpisode,
+                    overview: parsed?.overview,
+                    tmdbID: parsed?.tmdbID,
+                    confidence: 0.9
+                )
+            }
+            return identifications
+        }
+
         for file in videoFiles {
-            parsedByName[file.name] = FileNameParser.parse(file.name)
             if let identification = MediaIdentificationPipeline.identify(
                 fileName: file.name,
                 directoryPath: directoryPath,
                 nfoByFileName: nfoByFileName
             ) {
-                identifications[file.name] = identification
+                identifications[file.name] = MediaIdentificationResult(
+                    title: identification.title,
+                    showTitle: nil,
+                    episodeTitle: nil,
+                    year: identification.year,
+                    season: nil,
+                    episode: nil,
+                    mediaType: .movie,
+                    overview: identification.overview,
+                    tmdbID: identification.tmdbID,
+                    confidence: identification.confidence
+                )
             }
         }
 
-        return EpisodeClusterPlanner.refine(
-            identifications: identifications,
-            parsedNames: parsedByName
-        )
+        return identifications
     }
 
     private func flushBatchIfNeeded(
@@ -617,6 +659,7 @@ private actor RemoteScanAccumulator {
     }
 
     var maxDepth: Int { options.maxDepth }
+    var allowSeasonFolderProbe: Bool { options.allowSeasonFolderProbe }
     var batchSize: Int { options.batchSize }
     var forceFullScan: Bool { options.forceFullScan }
 

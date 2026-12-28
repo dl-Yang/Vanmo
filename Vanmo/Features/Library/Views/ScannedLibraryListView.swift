@@ -44,11 +44,16 @@ struct ScannedLibraryListView: View {
             movieDestination(for: itemID)
         }
         .navigationDestination(item: $selectedShowKey) { key in
-            ScannedShowDetailView(
-                connection: connection,
-                showTitle: key.showTitle,
-                parentDirectory: key.parentDirectory
-            )
+            if ManualTVShowKey.isManualSeriesId(key.parentDirectory),
+               let showItem = manualShowPreviewItem(for: key) {
+                MediaDetailView(item: showItem)
+            } else {
+                ScannedShowDetailView(
+                    connection: connection,
+                    showTitle: key.showTitle,
+                    parentDirectory: key.parentDirectory
+                )
+            }
         }
         .task(id: taskID) {
             loadItems()
@@ -160,6 +165,19 @@ struct ScannedLibraryListView: View {
             }
         }
         .padding(.horizontal, CatDesign.horizontalMargin)
+    }
+
+    private func manualShowPreviewItem(for key: ScannedShowGroupKey) -> MediaItem? {
+        let connectionId = connection.id
+        let seriesId = key.parentDirectory
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate<MediaItem> {
+                $0.sourceConnectionId == connectionId && $0.seriesId == seriesId
+            }
+        )
+        let episodes = ((try? modelContext.fetch(descriptor)) ?? [])
+            .filter { !$0.isDeleted && $0.isInLibrary }
+        return ScannedShowGrouping.previewItems(from: episodes).first
     }
 
     private func movieSubtitle(_ item: MediaItem) -> String {

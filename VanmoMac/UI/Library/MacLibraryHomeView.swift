@@ -305,13 +305,19 @@ struct MacLibraryHomeView: View {
             fileSize: episode.fileSize
         )
         showItem.posterURL = libraryViewModel.resolvedPortraitPosterURL(for: episode, in: modelContext)
+        showItem.seriesPosterURL = episode.seriesPosterURL
         showItem.backdropURL = episode.backdropURL
+        showItem.logoURL = episode.logoURL
         showItem.serverId = seriesId
         showItem.seriesId = seriesId
         showItem.sourceConnectionId = connectionId
         showItem.showTitle = episode.showTitle
         showItem.year = episode.year
         showItem.genres = episode.genres
+        showItem.cast = episode.cast
+        showItem.director = episode.director
+        showItem.originCountry = episode.originCountry
+        showItem.tmdbID = episode.tmdbID
         showItem.overview = episode.overview
         showItem.rating = episode.rating
         showItem.isProgressCloudSynced = episode.isProgressCloudSynced
@@ -408,11 +414,19 @@ struct MacLibraryHomeView: View {
                                let conn = connectionsViewModel.savedConnections.first(where: { $0.id == connId }),
                                !usesServerCollectionAPI(conn),
                                item.mediaType == .tvEpisode || item.mediaType == .tvShow {
-                                appState.openScannedShowDetail(
-                                    connection: conn,
-                                    showTitle: item.showTitle ?? item.title,
-                                    parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
-                                )
+                                if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+                                    if item.mediaType == .tvShow {
+                                        appState.openDetail(item)
+                                    } else if let showItem = resolveSeriesDetailItem(for: item) {
+                                        appState.openDetail(showItem)
+                                    }
+                                } else {
+                                    appState.openScannedShowDetail(
+                                        connection: conn,
+                                        showTitle: item.showTitle ?? item.title,
+                                        parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
+                                    )
+                                }
                             } else {
                                 appState.openDetail(item)
                             }
@@ -564,11 +578,15 @@ struct MacLibraryHomeView: View {
         connection: SavedConnection
     ) {
         if !usesServerCollectionAPI(connection), folder.collectionType == .tvshows {
-            appState.openScannedShowDetail(
-                connection: connection,
-                showTitle: item.showTitle ?? item.title,
-                parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
-            )
+            if ManualTVShowKey.isManualSeriesId(item.seriesId) {
+                appState.openDetail(item)
+            } else {
+                appState.openScannedShowDetail(
+                    connection: connection,
+                    showTitle: item.showTitle ?? item.title,
+                    parentDirectory: ScannedShowGrouping.parentDirectory(for: item)
+                )
+            }
         } else {
             switch item.mediaType {
             case .folder, .collectionFolder, .season, .boxSet:

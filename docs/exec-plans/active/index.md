@@ -20,6 +20,10 @@ Out of default scope for a validation plan: downloads, library scan persistence,
 
 ## Current Plans
 
+### Implementation, manual library sync & merge into TV show
+
+- [`2026-12-24-manual-library-sync-and-merge-tv.md`](2026-12-24-manual-library-sync-and-merge-tv.md) — **In progress.** Interactive first-connect/repeat sync selector, movie-only unmerged import, Season 1 merge-to-TV with reorder and metadata isolation, full detail-view reuse, and Black Cat Figma frames across iOS and macOS
+
 ### Implementation, CloudKit account-key dedupe
 
 - [`2026-12-11-cloudkit-account-key-dedupe.md`](2026-12-11-cloudkit-account-key-dedupe.md) — **In progress.** OAuth and Plex connections dedupe on a non-secret account key instead of the placeholder host or the selected Plex endpoint
