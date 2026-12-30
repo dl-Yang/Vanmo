@@ -1,10 +1,10 @@
 # UI Design Standards
 
 **Status:** Accepted  
-**Last reviewed:** 2026-09-30  
-**Update trigger:** A professional UI rule, the `ui-ux-pro-max` workflow, or a platform visual convention changes.
+**Last reviewed:** 2026-12-29  
+**Update trigger:** A professional UI rule or a platform visual convention changes.
 
-This is the harness standard for Vanmo UI quality. It requires the `ui-ux-pro-max` skill and records the general rules that apply to iOS and macOS SwiftUI. It does not replace a platform Figma frame or an existing token.
+This is the harness standard for Vanmo UI quality. It records the general rules that apply to iOS and macOS SwiftUI. It does not replace a platform Figma frame or an existing token.
 
 ## Authority Order
 
@@ -13,34 +13,8 @@ Use these sources in order. A lower source must not override a higher one.
 1. The correct platform Figma frame for layout, spacing, type, color, radius, shadow, icon, motion, and states.
 2. Existing implementation: `Vanmo/Shared/Extensions/Color+Vanmo.swift`, `VanmoMac/UI/DesignSystem/MacDesignTokens.swift`, shared components, system controls, and approved assets.
 3. This document.
-4. A live `ui-ux-pro-max` search. Use it to check quality and to brief a missing Figma screen. Do not adopt its palette, web font, or web icon set as Vanmo tokens.
 
 If the required screen or state is absent from Figma, design it in the matching platform file before coding it. See [`.cursor/skills/figma-design-fidelity/SKILL.md`](../../.cursor/skills/figma-design-fidelity/SKILL.md).
-
-## Required Skill
-
-Before designing, building, reviewing, fixing, or restyling UI, read [`.cursor/skills/ui-ux-pro-max/SKILL.md`](../../.cursor/skills/ui-ux-pro-max/SKILL.md) and run its search from the repository root. `--design-system` does not take a stack. Use `--stack swiftui` only on a later implementation search. Do not follow the skill's web delivery list: Heroicons, Lucide, Tailwind, `cursor-pointer`, or Google Fonts.
-
-1. State the product, platform, and style in the query: personal video player, media library, iOS or macOS, plus the keywords in the request and the matching Figma frame.
-2. Generate a design-system recommendation:
-
-   ```bash
-   python3 .cursor/skills/ui-ux-pro-max/scripts/search.py \
-     "video player media library native apple dark" \
-     --design-system -p "Vanmo" -f markdown
-   ```
-
-   Adjust the query to the screen. Keep `--design-system`.
-3. Add a domain or stack search only when the first result does not cover the decision:
-
-   ```bash
-   python3 .cursor/skills/ui-ux-pro-max/scripts/search.py "animation accessibility loading" --domain ux
-   python3 .cursor/skills/ui-ux-pro-max/scripts/search.py "layout navigation list form" --stack swiftui
-   ```
-
-4. Do not pass `--persist`. A generated `design-system/MASTER.md` is not a second visual source of truth.
-5. When a Figma frame exists, implement that frame. Use the search to catch missing states, weak contrast, layout shift, and accessibility gaps.
-6. When a Figma frame is missing, use the search to brief the new Figma screen, then implement the accepted frame.
 
 ## General Specifications
 
@@ -67,7 +41,7 @@ Before designing, building, reviewing, fixing, or restyling UI, read [`.cursor/s
 
 ### Color, Light, and Dark
 
-- Use `Color+Vanmo`, `MacDesignTokens`, and system semantic colors. Do not invent a parallel palette from a skill search.
+- Use `Color+Vanmo`, `MacDesignTokens`, and system semantic colors. Do not invent a parallel palette.
 - Body text keeps at least a 4.5:1 contrast ratio in both light and dark appearance. Muted text stays readable; do not use a faint gray for body copy.
 - Materials and glass stay opaque enough to read in light mode. Borders stay visible in both appearances.
 - Check both appearances before delivery. Do not encode status by color alone.
@@ -87,7 +61,7 @@ Before designing, building, reviewing, fixing, or restyling UI, read [`.cursor/s
 
 ### SwiftUI
 
-These rules match the skill's `swiftui` stack and the repository Swift conventions:
+Follow the repository Swift conventions:
 
 - Views are structs. Keep `body` small and move orchestration to the existing view model or store.
 - View-local values use `@State`. Shared observable state has one owner.
@@ -104,7 +78,6 @@ These rules match the skill's `swiftui` stack and the repository Swift conventio
 
 ## Pre-Delivery Checklist
 
-- [ ] The `ui-ux-pro-max` design-system search was run, and its result did not override Figma or existing tokens.
 - [ ] The correct iOS or macOS Figma frame was matched, or the missing frame was designed first.
 - [ ] Icons are SF Symbols or approved assets, with no emoji icons and no mixed weights.
 - [ ] Press, hover, selected, disabled, and focus states are visible and do not shift layout.
@@ -112,9 +85,3 @@ These rules match the skill's `swiftui` stack and the repository Swift conventio
 - [ ] Empty, loading, success, error, and retry are present where the screen requires them.
 - [ ] Reduce Motion, Dynamic Type, and accessibility labels were considered.
 - [ ] Spacing and type follow the frame or the existing screen rhythm.
-
-## Out of Scope for the Skill
-
-- Do not implement with Tailwind, React, Heroicons, Lucide, or Google Fonts.
-- Do not replace Vanmo colors or SF Symbols with a generated web design system.
-- Do not treat a search recommendation as implemented behavior.

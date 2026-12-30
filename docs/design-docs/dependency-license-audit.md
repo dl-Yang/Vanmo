@@ -82,7 +82,7 @@ swift-nio, swift-crypto, swift-log, and swift-asn1 ship `NOTICE` files whose con
 | Platform API terms | Low-medium | Baidu Netdisk Open Platform requires an approved application; the plex.tv API used for sign-in and resources is not a published public API |
 | OpenSubtitles | Low | The API key is user-supplied. An app-embedded key would require registering Vanmo as an API consumer and following OpenSubtitles terms |
 | Asset provenance not recorded | Low | `Vanmo/Resources/loadingSpinner.json`, `VanmoMac/Resources/loadingSpinner.json`, and `file/animation loading.json` carry no author metadata (`nm: Comp 1`); the `DefaultHeroBackdrop` particle image has no recorded source |
-| Repository-only third-party material | Low (only if the repository is public) | Agent skills under `.cursor/skills`, `.codex/skills`, and `.agents/skills` (Figma skills, `ui-ux-pro-max`) have no license files; `assets/figma/MediaDetail.png` is a design capture that may include film artwork |
+| Repository-only third-party material | Low (only if the repository is public) | Agent skills under `.cursor/skills`, `.codex/skills`, and `.agents/skills` (Figma skills) have no license files; `assets/figma/MediaDetail.png` is a design capture that may include film artwork |
 | Tester personal data | Privacy | The untracked `crash/feedback.json` contains a tester email address. `crash/` is neither tracked nor git-ignored, so nothing prevents an accidental commit |
 
 Not a risk in the current code: the app does not call the TMDB API directly (TMDB IDs come from Emby, Plex, and NFO data), so TMDB attribution terms do not apply. `Config/Secrets.xcconfig` is tracked but holds only empty values, and `./scripts/check-architecture-guards.sh` enforces that.

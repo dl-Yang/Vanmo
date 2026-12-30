@@ -61,7 +61,6 @@ Redesign the `同步（扫描）到媒体库` workflow on both iOS and macOS exc
 ## Implementation Checklist
 
 - [x] Confirm requirements and resolve conflicts with operator.
-- [x] Run `ui-ux-pro-max` design-system brief.
 - [x] Create iOS (`964:1823`–`964:2103`) and macOS (`221:1224`–`221:1507`) Figma frames and audit node bounds/text/fonts.
 - [x] Implement `VanmoCore` layer:
   - `ManualTVShowKey` and cross-folder grouping in `ScannedShowGrouping.swift`
@@ -112,7 +111,7 @@ Redesign the `同步（扫描）到媒体库` workflow on both iOS and macOS exc
 ## Progress Log
 
 - **2026-12-24:** Confirmed all 5 product decisions with the user (no auto-clustering, match repeat merge by connection + trimmed title, incremental repeat sync, reuse full `MediaDetailView`/`MacMediaDetailView`, Black Cat Redesign Figma theme).
-- **2026-12-24:** Ran `ui-ux-pro-max` design-system search and created 5 iOS Figma frames (`964:1823`–`964:2103`) and 4 macOS Figma frames (`221:1224`–`221:1507`); `use_figma` audits confirmed `badTexts: []`, `outOfBounds: []`, and `Inter` + `Noto Sans SC` fonts across all 9 frames.
+- **2026-12-24:** Created 5 iOS Figma frames (`964:1823`–`964:2103`) and 4 macOS Figma frames (`221:1224`–`221:1507`); `use_figma` audits confirmed `badTexts: []`, `outOfBounds: []`, and `Inter` + `Noto Sans SC` fonts across all 9 frames.
 - **2026-12-24:** Implemented `VanmoCore` layer (`ScannedShowGrouping.swift`, `ManualLibrarySyncService.swift`, `MediaScanner.swift`, `LibraryScanTrigger.swift`, `LibraryMetadataEnricher.swift`, `MetadataRefreshCoordinator.swift`) plus `ManualLibrarySyncTests.swift`. Verified with `swift test --package-path Packages/VanmoCore`: 437 executed, 1 skipped (unsigned Keychain test), 0 failures.
 - **2026-12-24:** Created this governing execution plan per `docs/PLANS.md` before continuing with iOS/macOS detail-view reuse and sync UI implementation.
 - **2026-12-24:** Completed full detail-view reuse (`MediaDetailView.swift`, `MacMediaDetailStore.swift`, routing in `LibraryView.swift`, `ScannedLibraryListView.swift`, `MacLibraryHomeView.swift`, `MacScannedLibraryListView.swift`), iOS/macOS manual sync UI (`ManualLibrarySyncSheet.swift`, `MacManualLibrarySyncSheet.swift`), ViewModel/entry-point wiring, `L10nTable.swift` localization, `xcodegen generate`, `ARCHITECTURE.md`, and `docs/product-specs/library-scan.md` updates.

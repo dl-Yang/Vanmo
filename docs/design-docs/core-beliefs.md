@@ -24,7 +24,7 @@
 
 - Figma is the visual source of truth for each platform.
 - Missing UI states are designed before they are improvised in code.
-- UI work uses the `ui-ux-pro-max` skill and `docs/design-docs/ui-design-standards.md`. Search results guide quality and missing-screen briefs; they do not replace a platform frame or an existing token.
+- UI work follows `docs/design-docs/ui-design-standards.md` alongside the platform Figma frame and existing tokens.
 - Empty, loading, success, error, and retry experiences are part of the feature.
 - Accessibility, keyboard behavior, pointer behavior, and lifecycle cleanup are acceptance requirements, not optional polish.
 

@@ -15,10 +15,9 @@ This document defines stable UI expectations for Vanmo's SwiftUI applications.
 
 Before designing, building, reviewing, fixing, or restyling UI:
 
-1. Read [`.cursor/skills/ui-ux-pro-max/SKILL.md`](../.cursor/skills/ui-ux-pro-max/SKILL.md) and follow [`design-docs/ui-design-standards.md`](design-docs/ui-design-standards.md).
-2. Run the skill's `--design-system` search from the repository root. Use `--stack swiftui` only for a follow-up implementation search. Do not use the skill's `html-tailwind` default, and do not persist a generated master file.
-3. Apply the general rules in that design document: system controls, consistent SF Symbols, visible interaction states without layout shift, readable light and dark appearances, and the five-state model below.
-4. Let the platform Figma frame and existing tokens override any palette, font, or icon recommendation from the search.
+1. Follow [`design-docs/ui-design-standards.md`](design-docs/ui-design-standards.md).
+2. Apply the general rules in that design document: system controls, consistent SF Symbols, visible interaction states without layout shift, readable light and dark appearances, and the five-state model below.
+3. Let the platform Figma frame and existing tokens remain authoritative for layout, palette, typography, and iconography.
 
 ## Platform Separation
 

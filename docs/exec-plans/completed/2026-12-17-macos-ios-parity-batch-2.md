@@ -60,7 +60,7 @@ Synchronize the remaining iOS player capabilities and desktop playback performan
 - **Hot engine swap (`MacVPlayerEngine` ↔ `AVPlayer`) during quality switching:** Must tear down active PiP cleanly, preserve resume offset (`timeOrigin` for relative HLS transcode clocks), avoid leaking `PrefetchProxy` tokens, and keep `MacAVPlayerView` / `MacVPlayerView` surface lifecycle isolated.
 - **Emby transcode cleanup on rapid switching or window close:** `DELETE Videos/ActiveEncodings` must run for superseded reloads as well as normal stop, without blocking main-thread window teardown.
 - **Now Playing command retention:** `MPRemoteCommandCenter` targets must be removed on `cleanup()`/`deinit` so closed player windows do not retain `MacPlayerViewModel` or hijack media keys from other apps.
-- **Figma & UI fidelity:** Before adding new HUD controls (quality picker, chapters, prev/next episode, AirPlay, Skip Intro), consult `docs/FRONTEND.md`, Figma `Vanmo-MacOS` (`O75W1XT1Q0btSrepDwEx39`), and `.agents/skills/ui-ux-pro-max/SKILL.md` so the `980×92` bottom control deck and `300px` glass drawer stay uncluttered.
+- **Figma & UI fidelity:** Before adding new HUD controls (quality picker, chapters, prev/next episode, AirPlay, Skip Intro), consult `docs/FRONTEND.md` and Figma `Vanmo-MacOS` (`O75W1XT1Q0btSrepDwEx39`) so the `980×92` bottom control deck and `300px` glass drawer stay uncluttered.
 
 ## Progress Log
 

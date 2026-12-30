@@ -61,7 +61,7 @@ Synchronize five P0/foundational iOS improvements and confirmed macOS gaps into 
 
 ## Progress Log
 
-- **2026-12-16:** Audited iOS vs. macOS parity across recent commits and current source; ran `ui-ux-pro-max` design-system and SwiftUI stack checks; verified green baseline (`check-harness-docs.sh` and `check-cloud-sync-multiplatform-scope.sh` both 0 failures); created Batch 1 execution plan.
+- **2026-12-16:** Audited iOS vs. macOS parity across recent commits and current source; verified green baseline (`check-harness-docs.sh` and `check-cloud-sync-multiplatform-scope.sh` both 0 failures); created Batch 1 execution plan.
 - **2026-12-16 (Implementation):** Implemented all 5 Batch 1 tasks across `VanmoMac/` and Harness docs:
   1. `MacVPlayerEngine`, `MacVPlayerView`, `MacPlayerViewModel`, `MacPlayerView`: added `surfaceSyncPublisher` / `pictureInPictureActivePublisher`, `VPlayer.pictureInPicture` event binding, `videoLayer.isHidden = isPictureInPictureActive || player.isSystemDolbyVisionActive`, `pictureInPictureLayer.videoGravity` sync, PiP teardown on stop/recreate, and full-frame PiP placeholder with exit button.
   2. `MacMediaDetailStore`, `MacMediaDetailView`, `MacLibraryViewModel`: fixed `nextEpisodeToPlay` and `mergeEpisodeBackdrops` field preservation, added `syncLocalPlaybackStates`, `syncServerPlaybackStateIfNeeded`, `applySeriesWatchedState`, `watchHistoryChangeNonce` reload, episode resume position launch, and batch local-store sync for Home folder previews.

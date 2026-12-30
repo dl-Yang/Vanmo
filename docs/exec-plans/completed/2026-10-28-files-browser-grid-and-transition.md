@@ -60,7 +60,6 @@ Local evidence lives under `build/files-grid-evidence/` and is not committed: iO
 ## Progress Log
 
 - **2026-10-28 Design:**
-  - Ran the `ui-ux-pro-max` `--design-system` and `--stack swiftui` searches. Only the lazy-grid, loading, Reduce Motion, and one-or-two-motions guidance was used; the palette and fonts were ignored.
   - Built the Figma frames listed in Scope; the user confirmed them.
 - **2026-10-28 iOS Simulator walk (Emby "Reno"):**
   - The connection root opened in the grid with 3 folders per row.
